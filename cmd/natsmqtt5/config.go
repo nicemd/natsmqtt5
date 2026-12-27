@@ -56,6 +56,9 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 		creds           = fs.String("creds", "", "path to a NATS credentials file")
 		natsUser        = fs.String("nats-user", "", "NATS username")
 		natsPass        = fs.String("nats-password", "", "NATS password")
+		natsTLSCert     = fs.String("nats-tls-cert", "", "path to a PEM client certificate for the NATS connection (needs -nats-tls-key); read again at each connect")
+		natsTLSKey      = fs.String("nats-tls-key", "", "path to the PEM private key for -nats-tls-cert")
+		natsTLSCA       = fs.String("nats-tls-ca", "", "path to PEM CA certificates the NATS server's certificate is checked against, instead of the system's; read again at each connect")
 		noRetained      = fs.Bool("no-retained", false, "disable retained messages, so JetStream is not required")
 		persistSess     = fs.Bool("persistent-sessions", false, "keep session state in JetStream, so it survives a restart and moves between brokers")
 		durableWills    = fs.Bool("durable-wills", true, "keep Will Messages in JetStream so the Will of a killed broker is published by a surviving one; on whenever JetStream is in use, give =false to keep Wills in memory")
@@ -180,6 +183,9 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	if (*tlsCert == "") != (*tlsKey == "") {
 		return nil, errors.New("-tls-cert and -tls-key go together")
 	}
+	if (*natsTLSCert == "") != (*natsTLSKey == "") {
+		return nil, errors.New("-nats-tls-cert and -nats-tls-key go together")
+	}
 	if *tlsClientCA != "" && *tlsCert == "" {
 		return nil, errors.New("-tls-client-ca needs -tls-cert and -tls-key")
 	}
@@ -231,6 +237,12 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	}
 	if *natsUser != "" {
 		natsOpts = append(natsOpts, nats.UserInfo(*natsUser, *natsPass))
+	}
+	if *natsTLSCert != "" {
+		natsOpts = append(natsOpts, nats.ClientCert(*natsTLSCert, *natsTLSKey))
+	}
+	if *natsTLSCA != "" {
+		natsOpts = append(natsOpts, nats.RootCAs(*natsTLSCA))
 	}
 
 	// A flag given on the command line or in the environment, true or false, pins the option; one

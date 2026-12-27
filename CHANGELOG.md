@@ -13,6 +13,10 @@ honestly be reconstructed now.
 
 ## [Unreleased]
 
+### Added
+
+- **`-nats-tls-cert`, `-nats-tls-key` and `-nats-tls-ca` for the connection to NATS.** The broker can present a client certificate to a NATS server that asks for one (`verify`, or `verify_and_map`, which takes the NATS user from the certificate), and check the server's certificate against a private CA. The files are read again at each connect, so a renewed certificate is used from the next reconnect. `NATSMQTT5_NATS_TLS_CERT`, `NATSMQTT5_NATS_TLS_KEY` and `NATSMQTT5_NATS_TLS_CA` set them from the environment. Unset, nothing changes.
+
 ## [1.5.0] - 2026-12-24
 
 Per-topic authorization, certificate revocation, SIGHUP reloads, and MQTT 3.1.1 and 3.1 clients on the same listeners. One default changes: a v3 CONNECT that was refused with `0x84` now connects; `-mqtt3=false` brings the refusal back (MIGRATION.md). Install: `go install github.com/taumatix/natsmqtt5/cmd/natsmqtt5@v1.5.0`, or run `ghcr.io/taumatix/natsmqtt5:v1.5.0`.
