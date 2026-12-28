@@ -147,11 +147,32 @@ const (
 // a delivery error, or readRetryFor has passed. Cancellation and a closed
 // connection end it with the error read gave.
 func (c *conn) readUntilDone(ctx context.Context, stop func() bool, read func() (uint64, error)) (uint64, error) {
-	deadline := time.Now().Add(readRetryFor)
+	return c.readWithProgress(ctx, stop, nil, read)
+}
+
+// A resume has its original fixed retry window. During catch-up, each
+// uninterrupted run of failures gets its own window. A slow client can
+// spend longer than readRetryFor acknowledging a successful batch.
+func (c *conn) readWithProgress(ctx context.Context, stop func() bool, progress func() uint64, read func() (uint64, error)) (uint64, error) {
+	var deadline time.Time
+	if progress == nil {
+		deadline = time.Now().Add(readRetryFor)
+	}
+	var previous uint64
 	wait := readRetryFirst
 	for {
 		last, err := read()
-		if err == nil || errors.Is(err, context.Canceled) || stop() || c.isClosed() || time.Now().Add(wait).After(deadline) {
+		if err == nil || errors.Is(err, context.Canceled) || stop() || c.isClosed() {
+			return last, err
+		}
+		if progress != nil {
+			if next := progress(); deadline.IsZero() || next > previous {
+				previous = next
+				deadline = time.Now().Add(readRetryFor)
+				wait = readRetryFirst
+			}
+		}
+		if time.Now().Add(wait).After(deadline) {
 			return last, err
 		}
 		c.logger.Warn("reading the offline queue failed; reading again",

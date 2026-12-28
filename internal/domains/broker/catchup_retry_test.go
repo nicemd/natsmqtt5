@@ -2,6 +2,7 @@ package broker_test
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -17,6 +18,19 @@ import (
 // no further reconnect to wake the reader. The test injects only the pull
 // failure while a real MQTT client holds the first batch [MQTT-4.6.0-6].
 func TestCatchUpRetriesAfterNATSHasAlreadyReconnected(t *testing.T) {
+	testCatchUpRetry(t, 0)
+}
+
+// Hold the first batch beyond the retry window. The next pull must still
+// be retried after the subscriber releases its quota [MQTT-4.6.0-6].
+func TestCatchUpRetriesAfterSlowProgress(t *testing.T) {
+	if os.Getenv("NATSMQTT5_SLOW_TESTS") != "1" {
+		t.Skip("set NATSMQTT5_SLOW_TESTS=1 for the 31 second hold")
+	}
+	testCatchUpRetry(t, 31*time.Second)
+}
+
+func testCatchUpRetry(t *testing.T, hold time.Duration) {
 	natsURL := startNATS(t)
 	proxy := newDropProxy(t, natsURL)
 	subBroker, subAddr, _ := startBrokerHandle(t, proxy.url(), quickReconnect, withReconnectCatchUp)
@@ -37,6 +51,7 @@ func TestCatchUpRetriesAfterNATSHasAlreadyReconnected(t *testing.T) {
 	// The read holds at its third message, inside the first fetch; the next fetch fails.
 	held := []received{sub.expectMessage(), sub.expectMessage()}
 	sub.expectNoMessage()
+	time.Sleep(hold)
 	broker.SetFailedQueueFetches(subBroker, 2)
 
 	var got []string

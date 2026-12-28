@@ -15,8 +15,7 @@ honestly be reconstructed now.
 
 ### Fixed
 
-- With `-reconnect-catch-up`, a failed queue fetch after NATS reconnects now retries from the first unhandled sequence before giving up the MQTT connection.
-- When a stream replica is offline or behind, short replays of up to 256 sequences can read from the leader without creating an ordered consumer.
+- With `-reconnect-catch-up`, a failed queue fetch after NATS reconnects now retries from the first unhandled sequence before giving up the MQTT connection. The retry window starts on failure and resets when the reader advances.
 
 ## [1.5.0] - 2026-12-24
 

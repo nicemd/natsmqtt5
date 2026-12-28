@@ -179,7 +179,7 @@ func (c *conn) catchUp() error {
 				!c.broker.nc.IsConnected() || c.natsReconnects() != reconnects
 		}
 		filters := replayRead(q, c.sess.subscriptions())
-		_, err := c.readUntilDone(ctx, stop, func() (uint64, error) {
+		_, err := c.readWithProgress(ctx, stop, c.streamNext.Load, func() (uint64, error) {
 			return q.ReplaySeq(ctx, c.streamNext.Load(), filters, handle)
 		})
 		cancel()

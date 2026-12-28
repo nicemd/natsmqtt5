@@ -326,16 +326,6 @@ func (q *Queue) replayFrom(ctx context.Context, start jetstream.OrderedConsumerC
 		// stream's end is all the caller wanted.
 		return last, nil
 	}
-	if info.Cluster != nil && !info.Config.AllowDirect {
-		for _, peer := range info.Cluster.Replicas {
-			if peer.Offline || !peer.Current {
-				if done, err := q.replayShort(ctx, info.State, start, fn); done || err != nil {
-					return last, err
-				}
-				break
-			}
-		}
-	}
 	if start.MaxResetAttempts == 0 {
 		// The client library retries creating the consumer for ever by default, with a
 		// context nothing here can cancel, so a read begun while NATS goes away never ends,
@@ -519,16 +509,12 @@ func (q *Queue) Message(ctx context.Context, seq uint64) (*nats.Msg, error) {
 	if err != nil {
 		return nil, err
 	}
-	return q.liveMessage(raw), nil
-}
-
-func (q *Queue) liveMessage(raw *jetstream.RawStreamMsg) *nats.Msg {
 	header := raw.Header
 	if header == nil {
 		header = nats.Header{}
 	}
 	header.Set(natsmsg.HeaderQueueSeq, strconv.FormatUint(raw.Sequence, 10))
-	return &nats.Msg{Subject: q.LiveSubject(raw.Subject), Header: natsmsg.SetArrived(header, raw.Time), Data: raw.Data}
+	return &nats.Msg{Subject: q.LiveSubject(raw.Subject), Header: natsmsg.SetArrived(header, raw.Time), Data: raw.Data}, nil
 }
 
 // lastSeq is the stream's last sequence.
