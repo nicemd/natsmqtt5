@@ -13,6 +13,8 @@ honestly be reconstructed now.
 
 ## [Unreleased]
 
+- `-shared-replay-pacing` optionally spaces delivery of queued work while a shared subscription catches up. Fresh traffic keeps its usual batching.
+
 ## [1.5.0] - 2026-12-24
 
 Per-topic authorization, certificate revocation, SIGHUP reloads, and MQTT 3.1.1 and 3.1 clients on the same listeners. One default changes: a v3 CONNECT that was refused with `0x84` now connects; `-mqtt3=false` brings the refusal back (MIGRATION.md). Install: `go install github.com/taumatix/natsmqtt5/cmd/natsmqtt5@v1.5.0`, or run `ghcr.io/taumatix/natsmqtt5:v1.5.0`.

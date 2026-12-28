@@ -113,6 +113,25 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	tlsClientOCSPSoftFail := fs.Bool("tls-client-ocsp-soft-fail", false, "with -tls-client-ocsp, accept a certificate when no definite answer comes (no responder, unreachable, timeout, bad response); by default it is refused. A revoked answer always refuses")
 	tlsClientOCSPTimeout := fs.Duration("tls-client-ocsp-timeout", 5*time.Second, "with -tls-client-ocsp, how long one request to a responder may take")
 
+	var pacing map[string]broker.ReplayPacing
+	fs.Func("shared-replay-pacing", "pace a shared backlog after its oldest message reaches a given age (age:interval:$share/group/filter, repeatable)", func(value string) error {
+		age, rest, _ := strings.Cut(value, ":")
+		gap, filter, _ := strings.Cut(rest, ":")
+		after, err := time.ParseDuration(age)
+		interval, gapErr := time.ParseDuration(gap)
+		if err != nil || gapErr != nil || after <= 0 || interval <= 0 || filter == "" {
+			return errors.New("expected positive age:interval:$share/group/filter")
+		}
+		if pacing == nil {
+			pacing = make(map[string]broker.ReplayPacing)
+		}
+		if _, exists := pacing[filter]; exists {
+			return fmt.Errorf("duplicate pacing rule for %q", filter)
+		}
+		pacing[filter] = broker.ReplayPacing{After: after, Interval: interval}
+		return nil
+	})
+
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage of natsmqtt5:\n")
 		fs.PrintDefaults()
@@ -122,8 +141,14 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	if err := applyEnv(fs, getenv); err != nil {
 		return nil, err
 	}
+	// Command line rules replace any rule read from the environment.
+	envPacing := pacing
+	pacing = nil
 	if err := fs.Parse(args); err != nil {
 		return nil, err
+	}
+	if pacing == nil {
+		pacing = envPacing
 	}
 	if fs.NArg() > 0 {
 		return nil, fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -266,6 +291,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 			DurablePublishDedupe:      *durableDedupe,
 			DurablePublishIDProperty:  *durableIDProp,
 			NATSIngest:                *natsIngest,
+			SharedReplayPacing:        pacing,
 			ReconnectCatchUp:          *reconnectCatch,
 			OfflineQueue:              *offlineQueue,
 			DisableOfflineQueue:       *noOffline,
