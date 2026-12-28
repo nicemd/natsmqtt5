@@ -136,6 +136,7 @@ func (c *conn) handlePublish(ctx context.Context, p *packet.Publish) error {
 	}
 
 	msg := natsmsg.Encode(full, c.sess.clientID, p)
+	var queuedAt time.Time
 	msg.Header.Set(natsmsg.HeaderMsgID, id)
 	if dedupe {
 		// JetStream drops a second publish with the same id inside the stream's duplicate window.
@@ -154,14 +155,19 @@ func (c *conn) handlePublish(ctx context.Context, p *packet.Publish) error {
 		if temporaryID {
 			msg.Header.Set(jetstream.MsgIDHeader, id)
 		}
+		if budget > 0 && p.Properties != nil && p.Properties.MessageExpiryInterval != nil {
+			queuedAt = time.Now()
+			msg.Header.Set(natsmsg.HeaderQueueReceived, strconv.FormatInt(queuedAt.UnixNano(), 10))
+		}
 		err := keepWithBudget(ctx, budget, func(attempt context.Context) error {
-			return q.Keep(attempt, c.broker.js, subject, msg)
+			write := func() error { return q.Keep(attempt, c.broker.js, subject, msg) }
+			if f := c.broker.queueAttempt.Load(); f != nil {
+				return (*f)(msg, write)
+			}
+			return write()
 		})
 		if temporaryID {
 			msg.Header.Del(jetstream.MsgIDHeader)
-		}
-		if c.broker.opts.TracePackets {
-			c.logger.Info("queue result", "pid", p.PacketID, "seq", msg.Header.Get(natsmsg.HeaderQueueSeq), "error", err)
 		}
 		if err != nil {
 			c.logger.Warn("queueing a message for disconnected sessions failed", "subject", full, "error", err)
@@ -170,6 +176,23 @@ func (c *conn) handlePublish(ctx context.Context, p *packet.Publish) error {
 	}
 	if f := c.broker.publishQueuedGate.Load(); f != nil {
 		(*f)(p.Payload)
+	}
+	// Charge the local wait once. The live copy has its own arrival time,
+	// while the stored copy carries the original receipt time for replay.
+	if !queuedAt.IsZero() {
+		msg.Header.Del(natsmsg.HeaderQueueReceived)
+		interval := *p.Properties.MessageExpiryInterval
+		left, expired := natsmsg.RemainingExpiry(interval, queuedAt, time.Now())
+		if expired {
+			return c.acknowledgePublish(p, dedupe)
+		}
+		if left != interval {
+			natsmsg.SetExpiry(msg.Header, left)
+			if c.broker.opts.PublisherClockExpiry {
+				anchor := queuedAt.Add(time.Duration(interval-left) * time.Second)
+				msg.Header.Set(natsmsg.HeaderPublishedAt, strconv.FormatInt(anchor.UnixNano(), 10))
+			}
+		}
 	}
 	// A publish handed to a connected NATS client is written to the socket at
 	// once. If the connection drops before the server read it, the client has
@@ -208,6 +231,10 @@ func (c *conn) handlePublish(ctx context.Context, p *packet.Publish) error {
 		}
 	}
 
+	return c.acknowledgePublish(p, dedupe)
+}
+
+func (c *conn) acknowledgePublish(p *packet.Publish, dedupe bool) error {
 	if dedupe {
 		c.sess.publishIDs.done(p.PacketID)
 	}

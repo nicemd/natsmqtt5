@@ -70,10 +70,25 @@ func ArrivedAt(msg *nats.Msg, now time.Time, publisherClock bool) time.Time {
 	return now
 }
 
+// HeaderQueueReceived records the start of an opt-in queue write on the stored copy only.
+const HeaderQueueReceived = "Mqtt5-Queue-Received-At"
+
+// SetExpiry updates the interval on a live copy after waiting for a queue write.
+func SetExpiry(h nats.Header, seconds uint32) {
+	h.Set(hdrMessageExpiry, strconv.FormatUint(uint64(seconds), 10))
+}
+
 // SetArrived records the stream timestamp on a copy read back from JetStream.
 func SetArrived(h nats.Header, at time.Time) nats.Header {
 	if h == nil {
 		h = nats.Header{}
+	}
+	// An election can delay storage. Count this time on replay too, without
+	// extending the lifetime if the publisher clock runs ahead of the stream.
+	if v := h.Get(HeaderQueueReceived); v != "" {
+		if ns, err := strconv.ParseInt(v, 10, 64); err == nil && ns < at.UnixNano() {
+			at = time.Unix(0, ns)
+		}
 	}
 	h.Set(hdrArrived, strconv.FormatInt(at.UnixNano(), 10))
 	return h

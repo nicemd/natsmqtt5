@@ -111,8 +111,6 @@ Usage of natsmqtt5:
     	path to the PEM private key for -tls-cert
   -topic-alias-maximum int
     	the highest Topic Alias the broker accepts from a client, advertised in CONNACK (0 to 65535); 0 turns inbound aliases off; unset means 64 (default -1)
-  -trace-packets
-    	log MQTT PUBLISH and PUBACK metadata including topics
   -version
     	print the version and exit
   -will-check-interval duration

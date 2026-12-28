@@ -15,8 +15,7 @@ honestly be reconstructed now.
 
 ### Added
 
-- `-publish-timeout` sets the time budget for retrying transient JetStream queue writes for QoS 1 and 2. The default remains one five-second attempt. Use a client acknowledgement timeout longer than the budget and a stream duplicate window covering it.
-- `-trace-packets` logs PUBLISH and PUBACK metadata including topics and client identifiers. Leave it off to avoid logging sensitive topics.
+- `-publish-timeout` sets the time budget for retrying transient JetStream queue writes for QoS 1 and 2. The default remains one five-second attempt. With retries enabled, the queue wait counts towards message expiry on live delivery and replay. Use a client acknowledgement timeout longer than the budget and a stream duplicate window covering it.
 
 ## [1.5.0] - 2026-12-24
 

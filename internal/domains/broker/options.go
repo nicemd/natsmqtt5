@@ -528,8 +528,6 @@ type Options struct {
 	ConnectTimeout time.Duration
 	// PublishTimeout bounds queue writes including retries. Zero preserves one attempt.
 	PublishTimeout time.Duration
-	// TracePackets logs PUBLISH and PUBACK metadata, including potentially sensitive topics.
-	TracePackets bool
 	// MaxSessionExpiry caps a requested Session Expiry Interval. Defaults to
 	// DefaultMaxSessionExpiry.
 	MaxSessionExpiry time.Duration

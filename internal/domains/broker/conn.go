@@ -357,18 +357,7 @@ var errNormalDisconnect = errors.New("client disconnected normally")
 // closed, a displaced one for instance, before it handles anything it buffered.
 var errConnClosed = errors.New("connection already closed")
 
-func (c *conn) tracePacket(direction string, pkt packet.Packet) {
-	switch p := pkt.(type) {
-	case *packet.Publish:
-		c.logger.Info("PUBLISH", "direction", direction, "pid", p.PacketID, "topic", p.Topic, "qos", int(p.QoS), "dup", p.Dup)
-	case *packet.Puback:
-		c.logger.Info("PUBACK", "direction", direction, "pid", p.PacketID, "code", int(p.ReasonCode))
-	}
-}
 func (c *conn) handle(ctx context.Context, pkt packet.Packet) error {
-	if c.broker != nil && c.broker.opts != nil && c.broker.opts.TracePackets {
-		c.tracePacket("in", pkt)
-	}
 	switch p := pkt.(type) {
 	case *packet.Connect:
 		// "A Client can only send the CONNECT packet once over a Network
@@ -566,13 +555,6 @@ func (c *conn) writePublish(p *packet.Publish) (sent bool, err error) {
 }
 
 func (c *conn) writeReportingDiscard(p packet.Packet) (discarded bool, err error) {
-	if c.broker != nil && c.broker.opts != nil && c.broker.opts.TracePackets {
-		defer func() {
-			if !discarded && err == nil {
-				c.tracePacket("out", p)
-			}
-		}()
-	}
 	return c.writePacket(p, false)
 }
 
