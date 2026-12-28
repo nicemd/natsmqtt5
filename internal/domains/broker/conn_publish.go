@@ -180,18 +180,8 @@ func (c *conn) handlePublish(ctx context.Context, p *packet.Publish) error {
 	// Charge the local wait once. The live copy has its own arrival time,
 	// while the stored copy carries the original receipt time for replay.
 	if !queuedAt.IsZero() {
-		msg.Header.Del(natsmsg.HeaderQueueReceived)
-		interval := *p.Properties.MessageExpiryInterval
-		left, expired := natsmsg.RemainingExpiry(interval, queuedAt, time.Now())
-		if expired {
+		if natsmsg.ApplyQueueWait(msg.Header, *p.Properties.MessageExpiryInterval, queuedAt, time.Now()) {
 			return c.acknowledgePublish(p, dedupe)
-		}
-		if left != interval {
-			natsmsg.SetExpiry(msg.Header, left)
-			if c.broker.opts.PublisherClockExpiry {
-				anchor := queuedAt.Add(time.Duration(interval-left) * time.Second)
-				msg.Header.Set(natsmsg.HeaderPublishedAt, strconv.FormatInt(anchor.UnixNano(), 10))
-			}
 		}
 	}
 	// A publish handed to a connected NATS client is written to the socket at

@@ -96,3 +96,42 @@ func TestExpiryDuringQueueRetry(t *testing.T) {
 		})
 	}
 }
+
+// The queue wait and the wait for send quota together exceed the interval,
+// though neither does alone [MQTT-3.3.2-5].
+func TestExpiryAcrossQueueRetryAndSendQuota(t *testing.T) {
+	for _, clock := range []bool{false, true} {
+		name := "local"
+		if clock {
+			name = "publisher"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b, addr, _ := startBrokerHandle(t, startNATS(t), retryWrites, func(o *broker.Options) { o.PublisherClockExpiry = clock })
+			sub := dialRaw(t, addr)
+			cp := rawConnect("quota-reader", 0)
+			cp.Properties.ReceiveMaximum = packet.Uint16(1)
+			sub.connect(cp)
+			sub.subscribe("delay/#", packet.QoS1)
+			pub, _ := connectClient(t, addr, connectOpts("quota-writer"))
+			publishExpiring(pub, "delay/a", "head", nil, false)
+			head := sub.expectPublish()
+
+			// Including the first backoff, about 1.5 seconds elapse before storage.
+			failed := false
+			broker.SetQueueAttempt(b, func(_ *nats.Msg, write func() error) error {
+				if !failed {
+					failed = true
+					time.Sleep(1400 * time.Millisecond)
+					return nats.ErrNoResponders
+				}
+				return write()
+			})
+			publishExpiring(pub, "delay/b", "expired", ptrU32(2), false)
+			publishExpiring(pub, "delay/c", "marker", nil, false)
+			time.Sleep(750 * time.Millisecond)
+			sub.send(&packet.Puback{Ack: packet.Ack{PacketID: head.PacketID}})
+			sub.expectDelivered("marker", -1)
+		})
+	}
+}

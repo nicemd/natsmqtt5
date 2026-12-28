@@ -102,7 +102,7 @@ MQTT-3.3.2-1	3.3.2.1 Topic Name	CS	TESTED	met		TestPublish_MQTT_3_3_2_1
 MQTT-3.3.2-2	3.3.2.1 Topic Name	CS	TESTED	met		TestPublish_MQTT_3_3_2_2
 MQTT-3.3.2-3	3.3.2.1 Topic Name	S	TESTED	met		TestPublish_MQTT_3_3_2_3
 MQTT-3.3.2-4	3.3.2.3.2 Payload Format Indicator	S	TESTED	met		TestPublish_MQTT_3_3_2_4_15_16_17_18_20 TestPropertiesSurviveTheRoundTrip
-MQTT-3.3.2-5	3.3.2.3.3 Message Expiry Interval`	S	TESTED	met		TestExpiryCatchUpDecrementsAndDeletes TestExpiryDuringQueueRetry TestExpiryLivePathDecrementsAndDeletesWhileWaitingForSendQuota TestExpiryOfflineQueueReplayDecrementsAndDeletes TestExpiryResendCarriesTheRemainingIntervalAndDropsAnExpiredQoS1 TestExpiryRetainedMessagesCountFromStorage (+2 more)
+MQTT-3.3.2-5	3.3.2.3.3 Message Expiry Interval`	S	TESTED	met		TestExpiryAcrossQueueRetryAndSendQuota TestExpiryCatchUpDecrementsAndDeletes TestExpiryDuringQueueRetry TestExpiryLivePathDecrementsAndDeletesWhileWaitingForSendQuota TestExpiryOfflineQueueReplayDecrementsAndDeletes TestExpiryResendCarriesTheRemainingIntervalAndDropsAnExpiredQoS1 TestExpiryRetainedMessagesCountFromStorage (+2 more)
 MQTT-3.3.2-6	3.3.2.3.3 Message Expiry Interval`	S	TESTED	met		TestExpiryCatchUpDecrementsAndDeletes TestExpiryDuringQueueRetry TestExpiryLivePathDecrementsAndDeletesWhileWaitingForSendQuota TestExpiryOfflineQueueReplayDecrementsAndDeletes TestExpiryResendCarriesTheRemainingIntervalAndDropsAnExpiredQoS1 TestExpiryRetainedMessagesCountFromStorage (+2 more)
 MQTT-3.3.2-7	3.3.2.3.4 Topic Alias	CS	TESTED	met		TestPublish_MQTT_3_3_2_7
 MQTT-3.3.2-8	3.3.2.3.4 Topic Alias	CS	TESTED	met		TestPublish_MQTT_3_3_2_8
