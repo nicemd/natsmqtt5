@@ -154,7 +154,7 @@ func (c *conn) readUntilDone(ctx context.Context, stop func() bool, read func() 
 		if err == nil || errors.Is(err, context.Canceled) || stop() || c.isClosed() || time.Now().Add(wait).After(deadline) {
 			return last, err
 		}
-		c.logger.Warn("reading the offline queue for a resume failed; reading again",
+		c.logger.Warn("reading the offline queue failed; reading again",
 			"client_id", c.sess.clientID, "error", err, "in", wait)
 		select {
 		case <-ctx.Done():
