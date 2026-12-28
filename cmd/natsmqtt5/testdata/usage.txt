@@ -59,6 +59,8 @@ Usage of natsmqtt5:
     	send Topic Aliases to a client that offers a Topic Alias Maximum; give =false to send none (default true)
   -persistent-sessions
     	keep session state in JetStream, so it survives a restart and moves between brokers
+  -publish-timeout duration
+    	JetStream queue confirmation budget including retries (0: one 5s attempt, max 1m)
   -publisher-clock-expiry
     	count a message's expiry from when the publishing broker received it (trusts synchronised clocks and that only brokers publish on the subjects)
   -queue-plain-publishes
@@ -109,6 +111,8 @@ Usage of natsmqtt5:
     	path to the PEM private key for -tls-cert
   -topic-alias-maximum int
     	the highest Topic Alias the broker accepts from a client, advertised in CONNACK (0 to 65535); 0 turns inbound aliases off; unset means 64 (default -1)
+  -trace-packets
+    	log MQTT PUBLISH and PUBACK metadata including topics
   -version
     	print the version and exit
   -will-check-interval duration

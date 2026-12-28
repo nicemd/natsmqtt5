@@ -148,9 +148,21 @@ func (c *conn) handlePublish(ctx context.Context, p *packet.Publish) error {
 		// Queued first, and confirmed; see queue.Queue.keep for why the
 		// order matters. Refusing on failure lets the client try again rather
 		// than have the message reach only the sessions that are connected.
-		kctx, cancel := context.WithTimeout(ctx, queue.KeepTimeout)
-		err := q.Keep(kctx, c.broker.js, subject, msg)
-		cancel()
+		budget := c.broker.opts.PublishTimeout
+		// Reuse one ID even when the write succeeded but its acknowledgement was lost.
+		temporaryID := budget > 0 && !dedupe
+		if temporaryID {
+			msg.Header.Set(jetstream.MsgIDHeader, id)
+		}
+		err := keepWithBudget(ctx, budget, func(attempt context.Context) error {
+			return q.Keep(attempt, c.broker.js, subject, msg)
+		})
+		if temporaryID {
+			msg.Header.Del(jetstream.MsgIDHeader)
+		}
+		if c.broker.opts.TracePackets {
+			c.logger.Info("queue result", "pid", p.PacketID, "seq", msg.Header.Get(natsmsg.HeaderQueueSeq), "error", err)
+		}
 		if err != nil {
 			c.logger.Warn("queueing a message for disconnected sessions failed", "subject", full, "error", err)
 			return c.rejectPublish(p, packet.ImplementationSpecificError, "the message could not be queued")
@@ -573,5 +585,32 @@ func willProperties(will *packet.Will) *packet.Properties {
 		ResponseTopic:         src.ResponseTopic,
 		CorrelationData:       src.CorrelationData,
 		User:                  src.User,
+	}
+}
+
+// The connection reader waits here, bounding pending work to one write per client.
+// Only the idempotent queue write is retried, never the live Core publish.
+func keepWithBudget(ctx context.Context, budget time.Duration, keep func(context.Context) error) error {
+	retry := budget > 0
+	if !retry {
+		budget = queue.KeepTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	for delay := 100 * time.Millisecond; ; delay = min(delay*2, time.Second) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		attempt, stop := context.WithTimeout(ctx, queue.KeepTimeout)
+		err := keep(attempt)
+		stop()
+		if !retry || !(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrNoResponders) || errors.Is(err, jetstream.ErrNoStreamResponse) || errors.Is(err, nats.ErrDisconnected)) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
 	}
 }
