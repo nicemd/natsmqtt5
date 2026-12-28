@@ -113,6 +113,7 @@ func (c *conn) pull(sub *subscription) {
 		delete(c.pulling, sub)
 		c.pullMu.Unlock()
 	}()
+	pacer := sharedPacer{rule: c.broker.opts.SharedReplayPacing[sub.filter]}
 	for sub.live.Load() {
 		// Room under the client's Receive Maximum first (MQTT-5.0 §4.9), so a
 		// member never holds a message it cannot send while another could.
@@ -125,7 +126,7 @@ func (c *conn) pull(sub *subscription) {
 		// round trip per quota's worth rather than one per message, and the
 		// member still never holds more than its client could be sent.
 		slots := 1
-		for slots < sharedMaxBatch {
+		for !pacer.catchingUp && slots < sharedMaxBatch {
 			select {
 			case c.quota <- struct{}{}:
 				slots++
@@ -153,7 +154,9 @@ func (c *conn) pull(sub *subscription) {
 			c.releaseQuota()
 		}
 		if len(msgs) == 0 {
-			if err != nil {
+			if err == nil {
+				pacer.catchingUp = false
+			} else {
 				c.healBacklog(sub)
 				select {
 				case <-time.After(sharedPullWait):
@@ -164,25 +167,49 @@ func (c *conn) pull(sub *subscription) {
 			continue
 		}
 		for i, m := range msgs {
-			if !c.pullOne(sub, m) {
-				// The connection ended with messages still in hand: others can have them.
-				for _, rest := range msgs[i+1:] {
-					_ = rest.Nak()
-					c.releaseQuota()
+			meta, err := m.Metadata()
+			if pacer.rule.Interval > 0 {
+				if err == nil {
+					err = pacer.before(c, sub, meta, msgs[i:])
 				}
+				if err != nil {
+					c.returnUnsent(msgs[i:])
+					if c.isClosed() || !sub.live.Load() {
+						return
+					}
+					c.logger.Warn("could not pace shared replay; retrying", "filter", sub.filter, "error", err)
+					select {
+					case <-c.done:
+						return
+					case <-time.After(sharedPullWait):
+					}
+					break
+				}
+			}
+			if !c.pullOne(sub, m, meta) {
+				c.returnUnsent(msgs[i+1:])
 				return
 			}
 		}
 	}
 }
 
+// returnUnsent releases the quota held for the rest of a pull and lets
+// another member take the work. The session owns only the messages sent.
+func (c *conn) returnUnsent(msgs []jetstream.Msg) {
+	for _, m := range msgs {
+		_ = m.Nak()
+		c.releaseQuota()
+	}
+}
+
 // pullOne hands one pulled message, whose quota slot the caller holds, to the
 // delivery goroutine and settles it. It reports false when the connection ended
 // before the delivery goroutine took it.
-func (c *conn) pullOne(sub *subscription, m jetstream.Msg) bool {
+func (c *conn) pullOne(sub *subscription, m jetstream.Msg, meta *jetstream.MsgMetadata) bool {
 	header := m.Headers()
 	var seq uint64
-	if meta, err := m.Metadata(); err == nil {
+	if meta != nil {
 		header = natsmsg.SetArrived(header, meta.Timestamp)
 		seq = meta.Sequence.Stream
 	}

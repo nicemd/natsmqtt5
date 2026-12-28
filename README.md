@@ -364,6 +364,7 @@ logging at info when it comes up. The settings:
 | `-receive-maximum` | `NATSMQTT5_RECEIVE_MAXIMUM` | Unacknowledged QoS 1 and 2 publishes in flight per client (default 1024, at most 65535) |
 | `-maximum-packet-size` | `NATSMQTT5_MAXIMUM_PACKET_SIZE` | Largest packet accepted from a client, in bytes (default 64 MiB, at most 268435455) |
 | `-connect-timeout` | `NATSMQTT5_CONNECT_TIMEOUT` | How long a new connection has to send CONNECT (default 10s) |
+| `-shared-replay-pacing` | `NATSMQTT5_SHARED_REPLAY_PACING` | [Pace a shared backlog](#pacing-a-shared-backlog) after a configured age, off by default |
 | `-shared-hold-limit` | `NATSMQTT5_SHARED_HOLD_LIMIT` | How long a shared-subscription member may hold a QoS 1 message unacknowledged (default: as long as the session lives) |
 | `-replicas` | `NATSMQTT5_REPLICAS` | JetStream replicas, 1 to 5. With 0 a new asset gets 1 and an existing one keeps its count |
 | `-retained-tombstone-ttl` | `NATSMQTT5_RETAINED_TOMBSTONE_TTL` | How long the marker left by clearing a retained message is kept before the sweep deletes it: 24h by default, negative for ever. A broker cut off from NATS for longer than this can miss a clear and keep the cleared message until it restarts |
@@ -529,6 +530,38 @@ yet noticed is dead or a flap shorter than 200 ms, is found by a scan of each co
 cursor every 30 s and sent once it is 30 s old, at the cost of one stream read per connected session
 each time. It does not cover a message with no queue copy, such as one published straight onto a
 live subject without an `Mqtt5-Qos` header of 1 or 2.
+
+### Pacing a shared backlog
+
+A worker coming back after an outage may need time between jobs while it
+catches up. Configure the exact shared subscription the workers use. Quote
+the dollar sign in the shell.
+
+```sh
+natsmqtt5 -shared-replay-pacing '500ms:100ms:$share/workers/jobs/#'
+```
+
+The two positive durations are the age that starts recovery and the interval
+between replay grants. Here a member starts pacing when it pulls a message
+stored in JetStream at least 500 ms ago. It includes the rest of the batch
+and keeps pacing until it sees the backlog drain. A fresh batch outside
+recovery goes straight through, with no pacing timer or key-value requests.
+A burst of entirely fresh messages can still arrive all at once. Neither
+duration changes message expiry.
+
+Repeat the flag for more subscriptions. The environment variable sets one
+rule and command line rules replace it. Use the same rules on all brokers,
+synchronise their clocks and leave headroom for new traffic. At 100 ms the
+group can drain about ten messages per second during recovery. If ten more
+arrive every second the group may never catch up.
+
+The rule requires the offline queue and its membership bucket. Recovering
+members compete for one timestamp per full shared filter there, using a
+conditional write. A failed reservation returns unsent work to the backlog
+for retry. Only queued messages pulled by the group participate. QoS 0,
+other subscriptions and retransmission of packets already in flight are
+unaffected. This limits replay grants, not arrival times at the client.
+Different members can still receive work out of order.
 
 ## How MQTT maps onto NATS
 

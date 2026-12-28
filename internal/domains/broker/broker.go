@@ -221,6 +221,9 @@ func NewWithContext(ctx context.Context, opts Options) (*Broker, error) {
 	}
 	if r.OfflineQueue {
 		q, err := queue.Open(ctx, b.js, r.queueConfig(), r.logger)
+		if err == nil && len(r.SharedReplayPacing) != 0 && q.Members == nil {
+			err = errors.New("shared replay pacing requires the membership bucket")
+		}
 		if err != nil {
 			b.closeSessionStore()
 			b.closeRetain()

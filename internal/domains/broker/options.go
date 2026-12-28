@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/taumatix/natsmqtt5/internal/domains/queue"
 	"github.com/taumatix/natsmqtt5/internal/domains/retained"
 	"github.com/taumatix/natsmqtt5/internal/domains/sessionstore"
+	"github.com/taumatix/natsmqtt5/internal/domains/topic"
 	"github.com/taumatix/natsmqtt5/internal/domains/willstore"
 )
 
@@ -376,6 +378,10 @@ type Options struct {
 	// were before v1.3.0, Ptr(true) queues them. nil leaves the choice to the
 	// default, which is on.
 	PinQueuePlainPublishes *bool
+	// SharedReplayPacing maps an exact $share/group/filter to a recovery
+	// policy. Fresh traffic and subscriptions without a rule are unchanged.
+	SharedReplayPacing map[string]ReplayPacing
+
 	// ReconnectCatchUp makes a connected session get the QoS 1 and 2 messages
 	// published while this broker's NATS connection was down. Live delivery is
 	// core NATS: a broker that has lost its connection has no interest on the
@@ -698,6 +704,19 @@ func (o Options) resolve() (*resolved, error) {
 		if o.DisableOfflineQueue {
 			return nil, fmt.Errorf("%w: DurablePublish and DisableOfflineQueue are both set", ErrInvalidOptions)
 		}
+		r.OfflineQueue, r.defaultQueue = true, false
+	}
+	if len(o.SharedReplayPacing) != 0 {
+		if o.DisableOfflineQueue {
+			return nil, fmt.Errorf("%w: SharedReplayPacing needs the offline queue", ErrInvalidOptions)
+		}
+		codec := topic.Codec{Escape: o.EscapeNATSWildcards}
+		for filter, rule := range o.SharedReplayPacing {
+			if !topic.IsShared(filter) || codec.ValidateFilter(filter) != nil || rule.After <= 0 || rule.Interval <= 0 {
+				return nil, fmt.Errorf("%w: invalid shared replay pacing for %q", ErrInvalidOptions, filter)
+			}
+		}
+		r.SharedReplayPacing = maps.Clone(o.SharedReplayPacing)
 		r.OfflineQueue, r.defaultQueue = true, false
 	}
 	if o.ReconnectCatchUp && o.DisableOfflineQueue {
