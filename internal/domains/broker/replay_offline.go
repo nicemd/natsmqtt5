@@ -182,6 +182,11 @@ func (c *conn) readWithProgress(ctx context.Context, stop func() bool, progress 
 			return last, err
 		case <-time.After(wait):
 		}
+		// A disconnect during backoff hands the unfinished read back to
+		// the reconnect watcher, even if the next pull would succeed.
+		if stop() || c.isClosed() || ctx.Err() != nil {
+			return last, err
+		}
 		wait = min(wait*2, readRetryMax)
 	}
 }

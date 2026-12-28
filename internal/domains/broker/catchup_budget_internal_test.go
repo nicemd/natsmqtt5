@@ -41,3 +41,22 @@ func TestCatchUpRetryWindowTracksProgress(t *testing.T) {
 		}
 	})
 }
+
+func TestCatchUpStopsWhenNATSDropsDuringBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &conn{sess: &session{}, logger: slog.New(slog.DiscardHandler)}
+		drop := time.Now().Add(readRetryFirst / 2)
+		stop := func() bool { return !time.Now().Before(drop) }
+		calls := 0
+		last, err := c.readWithProgress(t.Context(), stop, func() uint64 { return 88 }, func() (uint64, error) {
+			calls++
+			if calls == 1 {
+				return 87, context.DeadlineExceeded
+			}
+			return 100, nil
+		})
+		if calls != 1 || last != 87 || err != context.DeadlineExceeded {
+			t.Fatalf("expected the interrupted read to return to the reconnect watcher, got %d calls, last %d, error %v", calls, last, err)
+		}
+	})
+}
