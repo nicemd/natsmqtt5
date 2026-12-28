@@ -13,6 +13,11 @@ honestly be reconstructed now.
 
 ## [Unreleased]
 
+### Added
+
+- `-publish-timeout` sets the time budget for retrying transient JetStream queue writes for QoS 1 and 2. The default remains one five-second attempt. Use a client acknowledgement timeout longer than the budget and a stream duplicate window covering it.
+- `-trace-packets` logs PUBLISH and PUBACK metadata including topics and client identifiers. Leave it off to avoid logging sensitive topics.
+
 ## [1.5.0] - 2026-12-24
 
 Per-topic authorization, certificate revocation, SIGHUP reloads, and MQTT 3.1.1 and 3.1 clients on the same listeners. One default changes: a v3 CONNECT that was refused with `0x84` now connects; `-mqtt3=false` brings the refusal back (MIGRATION.md). Install: `go install github.com/taumatix/natsmqtt5/cmd/natsmqtt5@v1.5.0`, or run `ghcr.io/taumatix/natsmqtt5:v1.5.0`.
