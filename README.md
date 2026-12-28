@@ -544,7 +544,9 @@ natsmqtt5 -shared-replay-pacing '500ms:100ms:$share/workers/jobs/#'
 The two positive durations are the age that starts recovery and the interval
 between replay grants. Here a member starts pacing when it pulls a message
 stored in JetStream at least 500 ms ago. It includes the rest of the batch
-and keeps pacing until it sees the backlog drain. A fresh batch outside
+and keeps pacing until the backlog drains and one interval has passed
+since its last grant. This covers messages that arrived during the wait
+for the last grant. A fresh batch outside
 recovery goes straight through, with no pacing timer or key-value requests.
 A burst of entirely fresh messages can still arrive all at once. Neither
 duration changes message expiry.

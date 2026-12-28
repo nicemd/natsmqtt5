@@ -21,12 +21,16 @@ type sharedPacer struct {
 	rule       ReplayPacing
 	catchingUp bool
 	refreshAt  time.Time
+	liveAfter  time.Time
 }
 
 // before runs on the puller, never the connection's delivery goroutine.
 // Leave other subscriptions free to deliver while this one waits.
 func (p *sharedPacer) before(c *conn, sub *subscription, meta *jetstream.MsgMetadata, pending []jetstream.Msg) error {
-	if !p.catchingUp && time.Since(meta.Timestamp) < p.rule.After {
+	// NumPending was sampled at fetch time. A new message can have
+	// arrived while the last one waited for its slot. Do not let it
+	// follow that last grant immediately, even if it is still fresh.
+	if !p.catchingUp && time.Now().After(p.liveAfter) && time.Since(meta.Timestamp) < p.rule.After {
 		return nil
 	}
 	p.catchingUp = true
@@ -51,6 +55,7 @@ func (p *sharedPacer) before(c *conn, sub *subscription, meta *jetstream.MsgMeta
 			return err
 		}
 		if delay == 0 {
+			p.liveAfter = time.Now().Add(p.rule.Interval)
 			p.catchingUp = meta.NumPending != 0 || len(pending) > 1
 			return nil
 		}

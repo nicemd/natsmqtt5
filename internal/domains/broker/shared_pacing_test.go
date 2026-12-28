@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse/paho.golang/paho"
 	"github.com/stretchr/testify/require"
 
 	"github.com/taumatix/natsmqtt5/internal/domains/broker"
@@ -48,6 +49,7 @@ func TestSharedReplayPacingDrainsThenReturnsToLive(t *testing.T) {
 	m.drop()
 	waitDetached(t, &logs, "offline")
 	publishJobs(t, addr, 4)
+	pub, _ := connectClient(t, addr, connectOpts("tail"))
 	time.Sleep(450 * time.Millisecond)
 	back := dialRaw(t, addr)
 	require.True(t, back.connect(rawConnect("offline", 300)).SessionPresent)
@@ -57,10 +59,19 @@ func TestSharedReplayPacingDrainsThenReturnsToLive(t *testing.T) {
 		if i == 0 {
 			first = time.Now()
 		}
+		if i == 2 {
+			// The last job was fetched with NumPending == 0, but a fresh
+			// publish can arrive during the wait for its grant.
+			pub.publish(&paho.Publish{Topic: "jobs/x", QoS: 1, Payload: []byte("tail")})
+		}
 		require.Equal(t, fmt.Sprintf("job-%d", i), string(p.Payload))
 		back.send(&packet.Puback{Ack: packet.Ack{PacketID: p.PacketID}})
 	}
 	require.GreaterOrEqual(t, time.Since(first), 3*delay-40*time.Millisecond)
+	last := time.Now()
+	require.Equal(t, []string{"tail"}, back.collectPublishes(1))
+	require.GreaterOrEqual(t, time.Since(last), delay-40*time.Millisecond)
+	time.Sleep(delay + 20*time.Millisecond)
 	publishJobs(t, addr, 6)
 	start := time.Now()
 	require.Len(t, back.collectPublishes(6), 6)
