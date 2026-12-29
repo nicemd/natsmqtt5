@@ -13,6 +13,10 @@ honestly be reconstructed now.
 
 ## [Unreleased]
 
+### Added
+
+- `-publish-timeout` sets the time budget for retrying transient JetStream queue writes for QoS 1 and 2. The default remains one five-second attempt. With retries enabled, the queue wait counts towards message expiry on live delivery and replay. Use a client acknowledgement timeout longer than the budget and a stream duplicate window covering it.
+
 ### Fixed
 
 - With `-reconnect-catch-up`, a failed queue fetch after NATS reconnects now retries from the first unhandled sequence before giving up the MQTT connection. The retry window starts on failure and resets when the reader advances.
