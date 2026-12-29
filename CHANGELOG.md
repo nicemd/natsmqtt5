@@ -17,6 +17,10 @@ honestly be reconstructed now.
 
 - `-publish-timeout` sets the time budget for retrying transient JetStream queue writes for QoS 1 and 2. The default remains one five-second attempt. With retries enabled, the queue wait counts towards message expiry on live delivery and replay. Use a client acknowledgement timeout longer than the budget and a stream duplicate window covering it.
 
+### Fixed
+
+- With `-reconnect-catch-up`, a failed queue fetch after NATS reconnects now retries from the first unhandled sequence before giving up the MQTT connection. The retry window starts on failure and resets when the reader advances.
+
 ## [1.5.0] - 2026-12-24
 
 Per-topic authorization, certificate revocation, SIGHUP reloads, and MQTT 3.1.1 and 3.1 clients on the same listeners. One default changes: a v3 CONNECT that was refused with `0x84` now connects; `-mqtt3=false` brings the refusal back (MIGRATION.md). Install: `go install github.com/taumatix/natsmqtt5/cmd/natsmqtt5@v1.5.0`, or run `ghcr.io/taumatix/natsmqtt5:v1.5.0`.
