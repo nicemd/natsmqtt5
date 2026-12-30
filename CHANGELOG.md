@@ -16,6 +16,11 @@ honestly be reconstructed now.
 ### Added
 
 - **`-nats-tls-cert`, `-nats-tls-key` and `-nats-tls-ca` for the connection to NATS.** The broker can present a client certificate to a NATS server that asks for one (`verify`, or `verify_and_map`, which takes the NATS user from the certificate), and check the server's certificate against a private CA. The files are read again at each connect, so a renewed certificate is used from the next reconnect. `NATSMQTT5_NATS_TLS_CERT`, `NATSMQTT5_NATS_TLS_KEY` and `NATSMQTT5_NATS_TLS_CA` set them from the environment. Unset, nothing changes.
+- **`GET /metrics` on the `-health-listen` address.** One gauge, `natsmqtt5_connected_clients{protocol="3.1"|"3.1.1"|"5.0"}`, in the Prometheus text format: the clients with an open connection on each protocol version. It answers anyone who can reach the listener, like `/healthz`.
+
+### Fixed
+
+- **A 3.1 CONNECT with the User Name or Password flag set and the field missing connects.** The 3.1 specification (section 3.1) says a server must allow for it and let the connection continue, because the Remaining Length takes precedence over the flags; the broker closed such a connection as malformed. The username is then empty and the password absent, so with `-auth-password-file` the client is refused like any client with no credentials. 3.1.1 has no such allowance and still closes the connection without a CONNACK.
 
 ## [1.5.0] - 2026-12-24
 

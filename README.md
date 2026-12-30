@@ -296,6 +296,12 @@ level is refused with return code 1. Before v1.5.0 every such CONNECT was answer
 `-mqtt3=false` brings that back ([MIGRATION.md](MIGRATION.md)). A WebSocket client may offer the
 subprotocol `mqtt` or, for 3.1, `mqttv3.1`.
 
+Passwords and client certificates apply to all three versions on the same port. A v3 client sends its User
+Name and Password in CONNECT and presents its certificate in the TLS handshake, as a v5 client does, and the
+refusals come back as the v3 return codes: 4 for a wrong password, 5 for no credentials, 2 for a Client
+Identifier that belongs to another principal. `cmd/natsmqtt5/mqtt3_auth_test.go` runs 3.1, 3.1.1 and 5, and
+Paho for Go over TCP and WebSocket, through the same cases.
+
 What a v3 connection gets, because the protocol has no field for the rest:
 
 - **Messages cross versions.** A v5 publisher's User Properties, Content Type, Response Topic,
@@ -339,6 +345,17 @@ While NATS is down the broker still accepts MQTT connections, so a TCP check on 
 `-health-listen :8084` (`NATSMQTT5_HEALTH_LISTEN`) serves `GET /healthz` instead: 200 while the broker
 is connected to NATS, 503 while it is not. The listener is plain HTTP and answers anyone who can reach
 it. The broker logs a warning when the NATS connection drops and an info line when it comes back.
+
+The same listener serves `GET /metrics` in the Prometheus text format, with one gauge:
+
+```
+natsmqtt5_connected_clients{protocol="3.1"} 0
+natsmqtt5_connected_clients{protocol="3.1.1"} 2
+natsmqtt5_connected_clients{protocol="5.0"} 14
+```
+
+A client is counted from its CONNACK until its connection closes, so a persistent session with no connection is not
+counted. Use it to see whether 3.1 devices still connect before you turn `-mqtt3` off.
 
 ## Offline queue
 
