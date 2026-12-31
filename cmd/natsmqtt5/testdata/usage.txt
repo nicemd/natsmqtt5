@@ -43,6 +43,12 @@ Usage of natsmqtt5:
     	take messages plain NATS clients publish on <subject-prefix>.$ingest.<subject> and publish them as an MQTT client's, queue copy included
   -nats-password string
     	NATS password
+  -nats-tls-ca string
+    	path to PEM CA certificates the NATS server's certificate is checked against, instead of the system's; read again at each connect
+  -nats-tls-cert string
+    	path to a PEM client certificate for the NATS connection (needs -nats-tls-key); read again at each connect
+  -nats-tls-key string
+    	path to the PEM private key for -nats-tls-cert
   -nats-user string
     	NATS username
   -no-offline-queue
