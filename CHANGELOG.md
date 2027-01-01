@@ -13,6 +13,10 @@ honestly be reconstructed now.
 
 ## [Unreleased]
 
+### Added
+
+- **`-import-nats-mqtt` (`NATSMQTT5_IMPORT_NATS_MQTT`): move from nats-server's built-in MQTT without changing clients.** Run once after removing the `mqtt {}` block, it copies retained messages, the sessions of Clean Session 0 clients with their subscriptions, and the QoS 1 and 2 messages they have not acknowledged, then exits. It only reads nats-server's streams. It needs `-persistent-sessions` and `-max-session-expiry`. [Migrate from nats-server](https://natsmqtt5.taumatix.dev/migrate/) has the steps, the flags that match each nats-server setting, and what cannot move.
+
 ## [1.7.0] - 2027-01-01
 
 TLS settings for clients that cannot be updated, no subject prefix as an option, and `$` topics you can list. Released ahead of the Monday train so that old devices can be let in now. Install: `go install github.com/taumatix/natsmqtt5/cmd/natsmqtt5@v1.7.0`, or run `ghcr.io/taumatix/natsmqtt5:v1.7.0`.
