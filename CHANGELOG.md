@@ -19,6 +19,10 @@ honestly be reconstructed now.
 - **An HTTP API for clients, applied while the broker runs (`-admin-listen`).** Create, change, disable and delete password, certificate and anonymous clients, each with its own Client Identifiers and publish and subscribe filters. Definitions are kept in JetStream, so every broker on the NATS server follows them. A changed password disconnects the client; deleting it also discards its session. Turning the API on turns authentication on, and certificates then need a definition unless `-auth-allow-undefined-certificates` is set. The README, "Managing clients while the broker runs", has the details.
 - **`-import-nats-mqtt` (`NATSMQTT5_IMPORT_NATS_MQTT`): move from nats-server's built-in MQTT without changing clients.** Run once after removing the `mqtt {}` block, it copies retained messages, the sessions of Clean Session 0 clients with their subscriptions, and the QoS 1 and 2 messages they have not acknowledged, then exits. A QoS 2 publish caught between PUBREC and PUBREL is delivered once. It only reads nats-server's streams. It needs `-persistent-sessions` and `-max-session-expiry`. [Migrate from nats-server](https://natsmqtt5.taumatix.dev/migrate/) has the steps, the flags that match each nats-server setting, and what cannot move.
 
+### Fixed
+
+- With `-reconnect-catch-up`, a failed queue fetch after NATS reconnects now retries from the first unhandled sequence before giving up the MQTT connection. The retry window starts on failure and resets when the reader advances.
+
 ## [1.7.0] - 2027-01-01
 
 TLS settings for clients that cannot be updated, no subject prefix as an option, and `$` topics you can list. Released ahead of the Monday train so that old devices can be let in now. Install: `go install github.com/taumatix/natsmqtt5/cmd/natsmqtt5@v1.7.0`, or run `ghcr.io/taumatix/natsmqtt5:v1.7.0`.
