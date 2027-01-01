@@ -1,6 +1,6 @@
 ## The container image
 
-`ghcr.io/taumatix/natsmqtt5` is built for `linux/amd64` and `linux/arm64`. A release such as v1.5.0 is tagged `:v1.5.0`, `:1.5.0`, `:1.5` and `:latest`. The image is distroless: no shell, no package manager, and the broker runs as a non-root user.
+`ghcr.io/taumatix/natsmqtt5` is built for `linux/amd64` and `linux/arm64`. A release such as v1.7.0 is tagged `:v1.7.0`, `:1.7.0`, `:1.7` and `:latest`. The image is distroless: no shell, no package manager, and the broker runs as a non-root user.
 
 On SIGINT or SIGTERM the broker disconnects its clients with reason `0x8B` (Server shutting down) and logs `shut down cleanly`.
 
@@ -76,6 +76,8 @@ All use file storage unless `-storage memory` is set, which keeps them in memory
 ## Health check
 
 While NATS is down the broker still accepts MQTT connections, so a TCP check on `-listen` passes through an outage. `-health-listen :8084` serves `GET /healthz`: 200 while the broker is connected to NATS, 503 while it is not. The listener is plain HTTP with no authentication; bind it to an interface the checker can reach and clients cannot. The log gets a warning when the NATS connection drops and an info line when it returns.
+
+The same listener serves `GET /metrics` in the Prometheus text format: `natsmqtt5_connected_clients{protocol="3.1"}`, `"3.1.1"` and `"5.0"` count the clients with an open connection on each protocol version. A client counts from its CONNACK until its connection closes, so a persistent session with no connection is not counted. Check the 3.1 line before you turn `-mqtt3` off.
 
 ## Upgrading
 

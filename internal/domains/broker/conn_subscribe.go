@@ -124,7 +124,7 @@ func (c *conn) subscribeOne(ctx context.Context, want packet.Subscription, subID
 	if err != nil {
 		return nil, false, packet.TopicFilterInvalid
 	}
-	if c.broker.opts.RestrictDollarTopics && dollarFilter(want.Filter) {
+	if c.broker.restrictsFilter(want.Filter) {
 		// MQTT-5.0 §4.7.2 (dollar.go). Before the Authorizer: no client may.
 		c.logger.Debug("rejecting a subscription to a $ topic", "filter", want.Filter)
 		return nil, false, packet.TopicFilterInvalid
@@ -434,7 +434,7 @@ func (c *conn) onNATSMessage(sub *subscription, msg *nats.Msg) {
 // deliveryOf is what sub delivers for a NATS message, or nil when it delivers nothing.
 func (c *conn) deliveryOf(sub *subscription, msg *nats.Msg) *delivery {
 	subject, ok := topic.TrimPrefix(c.broker.opts.SubjectPrefix, msg.Subject)
-	if !ok {
+	if !ok || c.broker.codec.Hidden(subject) {
 		return nil
 	}
 	name := c.broker.codec.SubjectToName(subject)

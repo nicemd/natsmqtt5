@@ -15,6 +15,38 @@ Every entry opens with a **Blocked by:** line saying what stops it: *nothing* (a
 *a release*, *a major version*, *a cross-broker design*, or *real deployments* (evidence only a user's workload gives).
 Tier 3 was closed on 2026-11-28. The whole file was audited against `main` on 2026-11-26 (Tier 2 closed 2026-11-25, #264-#268; the v1.3.0 defaults, #270, left the entries under Operations).
 
+# Migration from nats-server's MQTT
+
+The second goal, beside conformance: as many deployments as possible move from nats-server's built-in MQTT by
+repointing a name, with their clients unchanged. `site/src/migrate.md` lists what moves and
+`cmd/natsmqtt5/migration*_test.go` proves it. No MUST entry is open, so these come next, most deployments first.
+
+## One token for every client
+
+**Blocked by:** nothing. nats-server's MQTT `token` (the password, under any user name) has no equivalent, so a
+deployment that authenticates all its clients with one token cannot move.
+
+## JWT and NKey users, and auth callout
+
+**Blocked by:** a decision. Operator-mode deployments authenticate MQTT clients with a bearer JWT in the password.
+
+## Clustered nats-server
+
+**Blocked by:** nothing. The migration tests run one server. Run the import and the cut-over against a three-server
+cluster with `-replicas 3`, and against a leafnode with a JetStream domain (which may need a `-js-domain` flag).
+
+## QoS 1 across the two while both run
+
+**Blocked by:** a design. Messages cross at QoS 0, so the cut-over needs an outage the length of a nats-server
+restart plus the import. Delivering nats-server's `Nmqtt-Pub` publishes at their QoS, and publishing into
+`$MQTT.msgs` for its subscribers, would allow draining clients gradually; naive republishing duplicates messages to
+clients still on nats-server.
+
+## Smaller gaps
+
+**Blocked by:** real deployments. Sparkplug B certificate topics; `deny` permissions;
+the import holds the whole backlog in memory.
+
 # Tier 1: MUST statements a conforming client hits in normal use
 
 No entry is open. The replay cursor (2026-10-31, `replay_cursor.go`, `replay_cursor_test.go`) closed the last two: a
@@ -376,23 +408,38 @@ twice (QoS 1 allows both).
 ## MQTT 3.1 and 3.1.1 clients: what is left
 
 **Done (2026-12-24):** the broker accepts 3.1.1 and 3.1 on every listener, by default (`-mqtt3`, README, CHANGELOG).
+**Done (2026-12-30):** the Paho MQTT 3.1.1 suite runs in CI (`conformance/run-paho311.sh`, 9 of 10; the tenth cannot run, see `conformance/PAHO.md`), and a test sends 3.1, 3.1.1 and 5 through passwords and client certificates on one port.
 **Left, in the order it limits a deployment:**
 
-- [ ] **Blocked by:** nothing. Run the Eclipse Paho MQTT 3.1.1 interoperability suite (`eclipse/paho.mqtt.testing`,
-  `interoperability/client_test.py`) the way `conformance/run-paho.sh` runs the MQTT 5 one, with an expected-results file, in CI.
-  Only hand-written bytes and `paho.mqtt.golang` have driven the v3 path.
-- [ ] **Blocked by:** nothing. Read 3.1.1 chapters 4.8 (after 4.8.0-1), 5 and 6, and the errata, and add a table of the statements like
-  `conformance/mqtt5-statements.tsv`. Today only the ids are listed.
+- [ ] **Blocked by:** nothing. Add a per-statement table for 3.1.1, `conformance/mqtt311-statements.tsv`, like
+  `conformance/mqtt5-statements.tsv`: id, section, who it binds, class, verdict and the tests that cite it, for the 141
+  statements of Appendix B. The ids are all listed (checked against Appendix B on 2026-12-30); the table is not. Take it
+  chapter by chapter (3.1 first, since the 3.1 CONNECT differences sit there) and have the repocheck fail when a listed id has no row.
+  Read the errata first: the 3.1.1 errata were not fetched, and Appendix B's `3.1.2.7` and `3-8.3-4` are typos of the body's ids.
 - [ ] **Blocked by:** real deployments. A v3 client whose publish the Authorizer refuses is acknowledged and the message dropped (3.1.1
   section 3.3.5 allows it); closing the connection is the other allowed answer, and the one that tells the client. Which
   one fleets of old devices want is not known.
 - [ ] **Blocked by:** real deployments. Clean Session 0 is bounded by `-max-session-expiry` (an hour by default); a device that is away
   longer loses its session. A separate cap for v3 sessions is an option if that bites.
-- [ ] **Blocked by:** nothing. 3.1 §3.1 says a server must accept a CONNECT with the User Name flag set and the string missing, since
-  the Remaining Length decides; the decoder treats it as malformed.
-- [ ] **Blocked by:** nothing. The connected-client log line names the protocol; there is no metric or health-check count of v3 clients.
 
 # Operations (not conformance)
+
+## Client definitions at run time: what is left
+
+1. **A second store for the admin API. Blocked by:** a decision (which backend). The API keeps definitions in a
+   JetStream bucket and refuses to start without JetStream. `adminapi.Store` is the seam; `Watch`, now on
+   `kvstore.Store`, would have to move into the interface.
+2. **A killed broker's Will for a revoked client. Blocked by:** nothing. A broker that adopts a dead broker's
+   stored Will publishes it without asking whether the client has since been deleted or disabled.
+3. **`clientIds.any` and a session appearing during a CONNECT. Blocked by:** nothing. The owner of the session
+   under an identifier is checked before the claim, not inside it, so one created in the milliseconds between is
+   resumed. `sessionstore.ClaimFor` could refuse a resumable record of another identity.
+4. **`MQTTClient` resources from one namespace only. Blocked by:** real deployments. Watching several, or a
+   label selector so that two brokers of one namespace take different clients, is not there. The informer reads
+   the API server's CA once, at start.
+5. **Password-file users stay connected when removed. Blocked by:** a decision. A defined client is disconnected;
+   a user taken out of `-auth-password-file` keeps its connection, as before. Making the file behave the same is a
+   change of behaviour.
 
 ## The program authenticates and authorizes clients, but cannot reload or check revocation
 
@@ -430,6 +477,21 @@ rules and removes the subscriptions and Wills they no longer grant without closi
    maximum QoS and retain flag; (e) a reload that removes an identity's rights leaves its connection open and
    its client is not told which filters it lost.
 
+## Weak TLS settings apply to every client on the listeners
+
+**Blocked by:** *a decision*.
+
+`-tls-min-version`, `-tls-cipher-suites` and `-tls-curves` (done 2027-01-01, `cmd/natsmqtt5/tlspolicy_test.go`) let
+an old device in, and they let every other client on those listeners negotiate the same weak settings. The suite is
+chosen before the broker has read the CONNECT, so the restriction has to come after the handshake: the listener
+accepts the weak setting, and CONNECT is refused when a client not named for it (by identity, Client Identifier or
+MQTT version) negotiated it. Where that is written down (`-auth-rules-file` or a file of its own) is the decision.
+Choosing at the handshake instead has only what the ClientHello carries (SNI, offered versions and suites) and the
+source address to go on.
+
+Also left: the broker does not say which suite and version each client negotiated, so an operator cannot tell when
+the last old device is gone and the setting can be removed.
+
 ## Splitting the engine
 
 **Blocked by:** a design.
@@ -440,6 +502,35 @@ replay, shared-subscription and checkpoint code reads and writes the fields of a
 before it can move to a package. The first candidates are the replay cursor (`replayCursor` and its holes, which
 `replay_cursor_test.go` already models separately), the in-flight set with its Packet Identifiers and send quota,
 and the outbound topic aliases.
+
+## The default subject prefix becomes empty in v1.10
+
+**Blocked by:** *a release* (v1.10). The goal is that a default natsmqtt5 is 100% compatible with nats-server's
+own MQTT support, which has no prefix. The empty prefix has been selectable since the release after v1.6.0
+(`-subject-prefix ""`, `-no-subject-prefix`); the default stays `mqtt` until v1.10, with a warning in the log at
+every start that uses it, and the same notice in every release's notes until then.
+
+For v1.10: change `DefaultSubjectPrefix` to none, keep `-subject-prefix mqtt` working, and say in that
+release's notes and MIGRATION.md that the default has moved. Until then every release's CHANGELOG entry
+repeats the notice, and the warning stays.
+
+What is not covered: a pass over the full conformance run with no prefix (the Paho MQTT 3.1.1 suite and the
+conformance tests run with the default), what happens to streams left over from a prefixed run (MIGRATION.md says
+to delete them), and the 2 s ping to a dead broker with `-queue-plain-publishes` on.
+
+**Done (2026-12-31), from a user moving off nats-server's MQTT support:** `-allow-dollar-topics` admits named `$` levels
+with no prefix (`allow_dollar_topics_test.go`), `$share/g/sensors/#` is pinned as accepted, and a test runs nats-server's
+MQTT listener and natsmqtt5 on one account (`nats_server_mqtt_coexist_test.go`): different streams, no shared sessions
+or retained messages. **Left:**
+
+- [ ] Carry retained messages over: a `-import-nats-server-retained` pass (or a small command) that reads
+  `$MQTT_rmsgs` and stores each message in `MQTT5_retained`. **Blocked by:** nothing, but the stream's record format
+  must be read from nats-server's `server/mqtt.go` (v2.15.3 stores them under `$MQTT.rmsgs.<subject>`) and pinned in
+  `UPSTREAM.md`. Until then the docs tell users to publish them again with the retain flag, which is untested.
+- [ ] The coexistence test runs with the defaults of both servers, one broker and no cluster. Not covered: nats-server's
+  QoS 1 and 2 queued messages (`$MQTT_msgs`) for a client that later connects to natsmqtt5, and a user with a
+  `$`-level permission set in NATS for MQTT.
+- [ ] Conformance run with `-allow-dollar-topics` set (the Paho suite uses the defaults).
 
 ## The v1.3.0 defaults: a mixed fleet, a cost and a slower failure
 

@@ -12,19 +12,27 @@ In the container image, pass flags after the image name or set variables with `-
 | `-creds` | | NATS credentials file |
 | `-nats-user` | | NATS user name |
 | `-nats-password` | | NATS password. `NATSMQTT5_NATS_PASSWORD` keeps it out of the process list. |
+| `-nats-tls-cert` | | PEM client certificate for the NATS connection, for a server that asks for one. Needs `-nats-tls-key`. |
+| `-nats-tls-key` | | PEM private key for `-nats-tls-cert`. |
+| `-nats-tls-ca` | | PEM CA certificates the NATS server's certificate is checked against, instead of the system's. |
 | `-listen` | `:1883` | MQTT listener |
 | `-ws-listen` | | MQTT over WebSocket listener, for example `:8083`. Empty serves none. |
 | `-ws-path` | `/mqtt` | WebSocket URL path. Must start with `/`. |
 | `-ws-origin` | | Comma-separated `Origin` hosts (patterns such as `app.example.com` or `*.example.com`) a browser page may connect from besides the broker's own host. Empty allows no other host. |
-| `-health-listen` | | Address for `GET /healthz`, for example `:8084`: 200 while connected to NATS, 503 while not. Empty serves none. |
+| `-health-listen` | | Address for `GET /healthz` and `GET /metrics`, for example `:8084`: `/healthz` is 200 while connected to NATS, 503 while not; `/metrics` counts connected clients by protocol. Empty serves none. |
 | `-tls-cert` | | PEM certificate chain. Both listeners then serve TLS only. |
 | `-tls-key` | | PEM key for `-tls-cert` |
+| `-tls-min-version` | `1.2` | `1.0` to `1.3`. |
+| `-tls-cipher-suites` | | Cipher suites for TLS 1.0 to 1.2, replacing Go's default list. See [Old clients](/security/#old-clients-that-cannot-be-updated). |
+| `-tls-allow-insecure-cipher-suites` | `false` | Needed to list a suite Go calls insecure. |
+| `-tls-curves` | | Key exchange curves, replacing Go's default list. |
 | `-tls-client-crl` | | Comma-separated PEM or DER CRLs; a listed client certificate is refused. Needs `-tls-client-ca`. |
 | `-tls-client-crl-stale` | `fail` | `fail` refuses certificates a CRL past its NextUpdate covers; `allow` accepts them. |
 | `-tls-client-ocsp` | `false` | Ask the OCSP responder in the client certificate. |
 | `-tls-client-ocsp-soft-fail` | `false` | Accept a certificate when no definite OCSP answer comes. |
 | `-tls-client-ocsp-timeout` | `5s` | Time allowed for one OCSP request. |
 | `-log-level` | `info` | `debug`, `info`, `warn` or `error`. Logs go to standard error. |
+| `-import-nats-mqtt` | `false` | Copy what `nats-server`'s own MQTT support stored, then exit. Needs `-persistent-sessions` and `-max-session-expiry`. See [Migrate from nats-server](/migrate/). |
 
 ## Protocol behaviour
 
@@ -33,6 +41,7 @@ In the container image, pass flags after the image name or set variables with `-
 | `-max-qos` | `2` | Highest QoS accepted: 0, 1 or 2 |
 | `-server-keep-alive` | `0` | Seconds to impose as the Keep Alive. 0 leaves it to the client. |
 | `-restrict-dollar-topics` | `true` | Refuse topics starting with `$`, except `$share/` subscriptions |
+| `-allow-dollar-topics` | none | With `-no-subject-prefix`, comma-separated first levels starting with `$` (`$app,$data`) to accept instead of refusing. See [moving from nats-server](/nats/#moving-from-nats-servers-mqtt-support). |
 | `-escape-nats-wildcards` | `false` | Accept topics containing `*`, `>`, spaces and other whitespace. See [topic names](/nats/#topic-names). |
 | `-outbound-topic-aliases` | `true` | Send Topic Aliases to clients that offer a Topic Alias Maximum |
 | `-mqtt3` | `true` | Accept MQTT 3.1 and 3.1.1 clients on the same listeners. With `false`, they get CONNACK `0x84`. |
@@ -42,7 +51,8 @@ In the container image, pass flags after the image name or set variables with `-
 
 | Flag | Default | Effect |
 |---|---|---|
-| `-subject-prefix` | `mqtt` | NATS subject prefix for MQTT traffic |
+| `-subject-prefix` | `mqtt` | NATS subject prefix for MQTT traffic. Empty means none: topic `a/b` is the subject `a.b`. **The default becomes empty in v1.10**; set `mqtt` to keep it. |
+| `-no-subject-prefix` | `false` | Same as an empty prefix, for the environment (an empty variable counts as unset) |
 | `-stream-prefix` | `MQTT5` | Name prefix of the JetStream streams and buckets |
 | `-no-retained` | `false` | Turn retained messages off, so the broker can run without JetStream |
 | `-persistent-sessions` | `false` | Keep sessions in JetStream: they survive a restart and move between brokers |

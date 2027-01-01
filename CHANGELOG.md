@@ -16,6 +16,37 @@ honestly be reconstructed now.
 ### Added
 
 - `-publish-timeout` sets the time budget for retrying transient JetStream queue writes for QoS 1 and 2. The default remains one five-second attempt. With retries enabled, the queue wait counts towards message expiry on live delivery and replay. Use a client acknowledgement timeout longer than the budget and a stream duplicate window covering it.
+- **Clients as Kubernetes resources (`-clients-kubernetes`).** An `MQTTClient` custom resource defines a client, with its password inline as a bcrypt hash or taken from a labelled Secret; changes to either apply without a restart, and `.status.conditions` says when one is not in force. `deploy/kubernetes` has the CRD and RBAC. The README, "Clients as Kubernetes resources", has the details.
+- **An HTTP API for clients, applied while the broker runs (`-admin-listen`).** Create, change, disable and delete password, certificate and anonymous clients, each with its own Client Identifiers and publish and subscribe filters. Definitions are kept in JetStream, so every broker on the NATS server follows them. A changed password disconnects the client; deleting it also discards its session. Turning the API on turns authentication on, and certificates then need a definition unless `-auth-allow-undefined-certificates` is set. The README, "Managing clients while the broker runs", has the details.
+- **`-import-nats-mqtt` (`NATSMQTT5_IMPORT_NATS_MQTT`): move from nats-server's built-in MQTT without changing clients.** Run once after removing the `mqtt {}` block, it copies retained messages, the sessions of Clean Session 0 clients with their subscriptions, and the QoS 1 and 2 messages they have not acknowledged, then exits. A QoS 2 publish caught between PUBREC and PUBREL is delivered once. It only reads nats-server's streams. It needs `-persistent-sessions` and `-max-session-expiry`. [Migrate from nats-server](https://natsmqtt5.taumatix.dev/migrate/) has the steps, the flags that match each nats-server setting, and what cannot move.
+
+## [1.7.0] - 2027-01-01
+
+TLS settings for clients that cannot be updated, no subject prefix as an option, and `$` topics you can list. Released ahead of the Monday train so that old devices can be let in now. Install: `go install github.com/taumatix/natsmqtt5/cmd/natsmqtt5@v1.7.0`, or run `ghcr.io/taumatix/natsmqtt5:v1.7.0`.
+
+### Warning: the default subject prefix becomes empty in v1.10
+
+Topic `sensors/temp` is the NATS subject `mqtt.sensors.temp` today, and `sensors.temp` in nats-server's own MQTT support. In v1.10 the default prefix will be empty, so that a default natsmqtt5 matches it. Nothing changes before then, and running installations keep `mqtt`. Set `-subject-prefix mqtt` (`NATSMQTT5_SUBJECT_PREFIX=mqtt`) to keep the prefix through v1.10; this also stops the warning the broker now logs at every start while the default is in use. MIGRATION.md has the details. This notice is repeated in every release until v1.10.
+
+### Added
+
+- **TLS settings for old clients: `-tls-min-version`, `-tls-cipher-suites`, `-tls-allow-insecure-cipher-suites` and `-tls-curves`.** A device that only speaks TLS 1.0 or 1.1, RSA key exchange or 3DES can now be let in on the MQTT and WebSocket listeners. The defaults are unchanged, and the broker warns at start-up when the settings are weaker than them. Suite and curve names are the ones nats-server's `cipher_suites` and `curve_preferences` take. The settings apply to every client on the listeners. See "Old clients that cannot be updated" in the README.
+- **`-allow-dollar-topics '$app,$data'` (`NATSMQTT5_ALLOW_DOLLAR_TOPICS`): `$` topics with no subject prefix.** nats-server's MQTT support carries `$app/x` as the subject `$app.x`; with `-no-subject-prefix` natsmqtt5 refused every first level starting with `$`. The levels you list are accepted for publishes, Wills, subscriptions, retained and queued messages, and plain NATS publishes with an `Mqtt5-Qos` header. They skip `-restrict-dollar-topics`, and `#` and `+` subscriptions still do not match them. `$JS`, `$KV`, `$SYS`, `$MQTT`, `$retained`, `$queue`, `$ingest` and the other levels NATS or the broker use cannot be listed; the command refuses to start if one is, or if the flag is set with a subject prefix. `$share/g/sensors/#` was already accepted with no prefix, and a test now says so. A new page section, "Moving from nats-server's MQTT support", says what is and is not shared between the two: retained messages, sessions and queued messages are kept in different streams and do not carry over.
+- **`ghcr.io/taumatix/natsmqtt5:main`, built from the tip of `main`.** Every merge replaces it, and `:sha-<short>` keeps the commit it came from; `-version` reports `main-<commit sha>`. `:latest` and the version tags still move only with a release.
+- **No subject prefix: `-subject-prefix ""` or `-no-subject-prefix`.** Topic `a/b` is the subject `a.b`, so plain NATS clients and MQTT clients meet on the same names. An empty `NATSMQTT5_SUBJECT_PREFIX` counts as unset like any empty variable, so the environment says it with `NATSMQTT5_NO_SUBJECT_PREFIX=true`. Without a prefix a Topic Name or Filter whose first level starts with `$`, or is `_INBOX` or `_NATSMQTT5`, is refused, and NATS messages on such subjects are never delivered to MQTT clients. The liveness subject becomes `_NATSMQTT5.broker.<id>.ping`. Retained messages and queued messages stored under a prefix are not carried over (MIGRATION.md).
+
+## [1.6.0] - 2026-12-31
+
+A client certificate for the NATS connection, a count of connected clients by protocol version on `/metrics`, and one MQTT 3.1 fix. Released ahead of the Monday train so that a NATS server that verifies its clients can be used now. Install: `go install github.com/taumatix/natsmqtt5/cmd/natsmqtt5@v1.6.0`, or run `ghcr.io/taumatix/natsmqtt5:v1.6.0`.
+
+### Added
+
+- **`-nats-tls-cert`, `-nats-tls-key` and `-nats-tls-ca` for the connection to NATS.** The broker can present a client certificate to a NATS server that asks for one (`verify`, or `verify_and_map`, which takes the NATS user from the certificate), and check the server's certificate against a private CA. The files are read again at each connect, so a renewed certificate is used from the next reconnect. `NATSMQTT5_NATS_TLS_CERT`, `NATSMQTT5_NATS_TLS_KEY` and `NATSMQTT5_NATS_TLS_CA` set them from the environment. Unset, nothing changes.
+- **`GET /metrics` on the `-health-listen` address.** One gauge, `natsmqtt5_connected_clients{protocol="3.1"|"3.1.1"|"5.0"}`, in the Prometheus text format: the clients with an open connection on each protocol version. It answers anyone who can reach the listener, like `/healthz`.
+
+### Fixed
+
+- **A 3.1 CONNECT with the User Name or Password flag set and the field missing connects.** The 3.1 specification (section 3.1) says a server must allow for it and let the connection continue, because the Remaining Length takes precedence over the flags; the broker closed such a connection as malformed. The username is then empty and the password absent, so with `-auth-password-file` the client is refused like any client with no credentials. 3.1.1 has no such allowance and still closes the connection without a CONNACK.
 
 ## [1.5.0] - 2026-12-24
 
@@ -1160,7 +1191,9 @@ mapping `nats-server` uses for its own MQTT support.
 [#13]: https://github.com/taumatix/natsmqtt5/pull/13
 [#19]: https://github.com/taumatix/natsmqtt5/pull/19
 [#24]: https://github.com/taumatix/natsmqtt5/pull/24
-[Unreleased]: https://github.com/taumatix/natsmqtt5/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/taumatix/natsmqtt5/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/taumatix/natsmqtt5/compare/v1.6.0...v1.7.0
+[1.6.0]: https://github.com/taumatix/natsmqtt5/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/taumatix/natsmqtt5/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/taumatix/natsmqtt5/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/taumatix/natsmqtt5/compare/v1.2.2...v1.3.0

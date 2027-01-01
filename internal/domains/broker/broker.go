@@ -30,6 +30,9 @@ type Broker struct {
 	opts  *resolved
 	codec topic.Codec
 
+	// connected counts open, accepted connections per protocol version; see versionSlot.
+	connected [3]atomic.Int64
+
 	nc     *nats.Conn
 	ownsNC bool
 	js     jetstream.JetStream
@@ -154,7 +157,7 @@ func NewWithContext(ctx context.Context, opts Options) (*Broker, error) {
 
 	b := &Broker{
 		opts:     r,
-		codec:    topic.Codec{Escape: r.EscapeNATSWildcards},
+		codec:    topic.Codec{Escape: r.EscapeNATSWildcards, Bare: r.SubjectPrefix == "", Allow: r.AllowDollarTopics},
 		logger:   r.logger,
 		sessions: make(map[string]*session),
 		conns:    make(map[*conn]struct{}),
@@ -335,6 +338,9 @@ func (b *Broker) Serve(ctx context.Context) error {
 		}
 	}()
 
+	if b.opts.SubjectPrefixDefaulted {
+		b.logger.Warn(SubjectPrefixDefaultWarning, "subject_prefix", b.opts.SubjectPrefix)
+	}
 	b.logger.Info("mqtt broker listening",
 		"addr", b.listener.Addr().String(),
 		"nats", b.nc.ConnectedUrl(),

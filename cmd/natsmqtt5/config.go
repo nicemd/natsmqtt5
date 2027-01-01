@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/taumatix/natsmqtt5/internal/domains/auth/clients"
 	"github.com/taumatix/natsmqtt5/internal/domains/auth/credentials"
 	"github.com/taumatix/natsmqtt5/internal/domains/auth/revocation"
 	"github.com/taumatix/natsmqtt5/internal/domains/auth/rules"
 	"github.com/taumatix/natsmqtt5/internal/domains/broker"
+	"github.com/taumatix/natsmqtt5/internal/domains/kube"
+	"github.com/taumatix/natsmqtt5/internal/domains/kubeclients"
 	"io"
 	"log/slog"
 	"strings"
@@ -40,6 +43,10 @@ type config struct {
 	live *liveFiles
 	// authRules is the parsed -auth-rules-file, nil without one; see reloadAuthRules.
 	authRules *rules.Rules
+	// dynamic is the client definitions that change at run time, nil without a source of them.
+	dynamic *dynamicClients
+	// importNATS makes the command copy nats-server's MQTT state and exit.
+	importNATS bool
 }
 
 // parseConfig resolves the command line against the environment. An explicit
@@ -51,11 +58,15 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	var (
 		natsURL         = fs.String("nats", nats.DefaultURL, "URL of the NATS server to use")
 		listen          = fs.String("listen", broker.DefaultListen, "address to accept MQTT connections on")
-		subjectPrefix   = fs.String("subject-prefix", broker.DefaultSubjectPrefix, "NATS subject prefix for MQTT traffic")
+		subjectPrefix   = fs.String("subject-prefix", broker.DefaultSubjectPrefix, "NATS subject prefix for MQTT traffic; an empty value (-subject-prefix \"\") means none, so topic a/b is the subject a.b, as nats-server's MQTT does. The default \"mqtt\" becomes none in v1.10; set it to keep it")
+		noSubjectPrefix = fs.Bool("no-subject-prefix", false, "use no NATS subject prefix, like -subject-prefix \"\" (which the environment cannot say, as an empty variable counts as unset)")
 		streamPrefix    = fs.String("stream-prefix", broker.DefaultStreamPrefix, "name prefix for the JetStream assets")
 		creds           = fs.String("creds", "", "path to a NATS credentials file")
 		natsUser        = fs.String("nats-user", "", "NATS username")
 		natsPass        = fs.String("nats-password", "", "NATS password")
+		natsTLSCert     = fs.String("nats-tls-cert", "", "path to a PEM client certificate for the NATS connection (needs -nats-tls-key); read again at each connect")
+		natsTLSKey      = fs.String("nats-tls-key", "", "path to the PEM private key for -nats-tls-cert")
+		natsTLSCA       = fs.String("nats-tls-ca", "", "path to PEM CA certificates the NATS server's certificate is checked against, instead of the system's; read again at each connect")
 		noRetained      = fs.Bool("no-retained", false, "disable retained messages, so JetStream is not required")
 		persistSess     = fs.Bool("persistent-sessions", false, "keep session state in JetStream, so it survives a restart and moves between brokers")
 		durableWills    = fs.Bool("durable-wills", true, "keep Will Messages in JetStream so the Will of a killed broker is published by a surviving one; on whenever JetStream is in use, give =false to keep Wills in memory")
@@ -75,6 +86,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 		reconnectCatch  = fs.Bool("reconnect-catch-up", false, "after the broker's NATS connection comes back, send each connected session the QoS 1 and 2 messages published while it was down, from the offline queue")
 		escapeWildcards = fs.Bool("escape-nats-wildcards", false, "accept topics containing *, >, spaces and other whitespace by escaping them in the NATS subject (not readable by nats-server's own MQTT listener; choose before you have data)")
 		restrictDollar  = fs.Bool("restrict-dollar-topics", true, "refuse publishes and subscriptions on topics starting with $ (MQTT 5.0 section 4.7.2), except $share/ subscriptions; give =false to allow them")
+		allowDollar     = fs.String("allow-dollar-topics", "", "comma-separated first levels starting with $ (such as $app,$data) that a broker with no subject prefix admits, as nats-server's MQTT support admits every $ topic; they are exempt from -restrict-dollar-topics, and # and + subscriptions still do not match them. NATS's own levels ($JS, $KV, $SYS, $MQTT, ...) and the broker's ($retained, $queue, $ingest) cannot be listed. Needs -no-subject-prefix")
 		outboundAliases = fs.Bool("outbound-topic-aliases", true, "send Topic Aliases to a client that offers a Topic Alias Maximum; give =false to send none")
 		mqtt3           = fs.Bool("mqtt3", true, "accept MQTT 3.1 and 3.1.1 clients on the same listeners as MQTT 5; on by default since v1.5.0, give =false to answer them with CONNACK 0x84 as before")
 		maxQoS          = fs.Int("max-qos", 2, "highest QoS the broker accepts (0, 1 or 2)")
@@ -96,7 +108,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 		wsListen        = fs.String("ws-listen", "", "address to accept MQTT over WebSocket on (for example :8083); empty serves none")
 		wsPath          = fs.String("ws-path", "/mqtt", "URL path the WebSocket handler is mounted at")
 		wsOrigin        = fs.String("ws-origin", "", "comma-separated Origin hosts (path.Match patterns such as app.example.com or *.example.com) a browser page may connect from besides the broker's own host; a client with no Origin header is always accepted. Empty allows no other host")
-		healthListen    = fs.String("health-listen", "", "address to serve /healthz on (for example :8084): 200 while connected to NATS, 503 while not; empty serves none")
+		healthListen    = fs.String("health-listen", "", "address to serve /healthz and /metrics on (for example :8084): /healthz is 200 while connected to NATS, 503 while not, /metrics counts clients by protocol; empty serves none")
 		tlsCert         = fs.String("tls-cert", "", "path to a PEM certificate chain; with -tls-key, the MQTT listener and the -ws-listen one serve TLS (mqtts:// and wss://); re-read on SIGHUP")
 		tlsKey          = fs.String("tls-key", "", "path to the PEM private key for -tls-cert")
 		tlsClientCA     = fs.String("tls-client-ca", "", "path to PEM CA certificates; with -tls-cert, a client may present a certificate signed by one of them, and its Common Name is its identity. A client without a certificate still connects, so it can use -auth-password-file; with neither a certificate nor a password it is refused; re-read on SIGHUP")
@@ -106,6 +118,29 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 		logLevel        = fs.String("log-level", "info", "debug, info, warn or error")
 		showVersion     = fs.Bool("version", false, "print the version and exit")
 	)
+
+	// The admin API for client definitions.
+	adminListen := fs.String("admin-listen", "", "address to serve the client definition API on (for example :8443); it turns authentication on: only the files' users and defined clients can connect. Definitions are kept in JetStream; empty serves none")
+	adminToken := fs.String("admin-token-file", "", "path to a file holding the API's bearer token (16 characters or more); read at each request")
+	adminCert := fs.String("admin-tls-cert", "", "path to a PEM certificate chain for the admin API; required unless -admin-listen is a loopback address; re-read on SIGHUP")
+	adminKey := fs.String("admin-tls-key", "", "path to the PEM private key for -admin-tls-cert")
+	adminClientCA := fs.String("admin-client-ca", "", "path to PEM CA certificates; an API caller presenting a certificate one of them signed needs no token. Not the -tls-client-ca; re-read on SIGHUP")
+	allowUndefined := fs.Bool("auth-allow-undefined-certificates", false, "with -admin-listen or -clients-kubernetes, still accept a -tls-client-ca certificate that no client definition names; by default only a defined certificate client connects")
+
+	// Client definitions from Kubernetes.
+	kubeOn := fs.Bool("clients-kubernetes", false, "watch MQTTClient resources and apply them as client definitions; it turns authentication on, as -admin-listen does (see deploy/kubernetes)")
+	kubeNamespace := fs.String("kube-namespace", "", "namespace of the MQTTClient resources and their Secrets; the Pod's own by default")
+	kubeServer := fs.String("kube-api-server", "", "URL of the Kubernetes API server, to run outside a cluster; the Pod's by default")
+	kubeToken := fs.String("kube-token-file", "", "path to the token for -kube-api-server, read at each request; the Pod's service account token by default")
+	kubeCA := fs.String("kube-ca-file", "", "path to the PEM CA of -kube-api-server; the Pod's by default")
+
+	importNATS := fs.Bool("import-nats-mqtt", false, "copy the retained messages, persistent sessions and unacknowledged messages that nats-server's own MQTT support stored, then exit without serving; run it once, with that listener off and no natsmqtt5 broker running yet (needs -persistent-sessions and -max-session-expiry; see https://natsmqtt5.taumatix.dev/migrate/)")
+
+	// What a handshake on the MQTT and WebSocket listeners accepts, for devices that cannot be updated.
+	tlsMinVersion := fs.String("tls-min-version", "", "lowest TLS version the listeners accept: 1.0, 1.1, 1.2 or 1.3; empty means 1.2 (needs -tls-cert)")
+	tlsCipherSuites := fs.String("tls-cipher-suites", "", "comma-separated cipher suites for TLS 1.0 to 1.2, by Go's names, replacing the default list (the word default stands for that list); TLS 1.3 suites cannot be chosen (needs -tls-cert)")
+	tlsInsecureSuites := fs.Bool("tls-allow-insecure-cipher-suites", false, "let -tls-cipher-suites name suites Go lists as insecure, such as RSA key exchange and 3DES")
+	tlsCurveList := fs.String("tls-curves", "", "comma-separated key exchange curves (CurveP256, CurveP384, CurveP521, X25519, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024), replacing the default list (needs -tls-cert)")
 
 	// Revocation of client certificates.
 	tlsClientCRL := fs.String("tls-client-crl", "", "comma-separated paths of PEM or DER CRLs (needs -tls-client-ca); a client certificate listed in one is refused at the handshake, and so is one whose issuer has no CRL here. Each CRL must be signed by a CA in -tls-client-ca. Re-read on SIGHUP")
@@ -181,6 +216,9 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	if (*tlsCert == "") != (*tlsKey == "") {
 		return nil, errors.New("-tls-cert and -tls-key go together")
 	}
+	if (*natsTLSCert == "") != (*natsTLSKey == "") {
+		return nil, errors.New("-nats-tls-cert and -nats-tls-key go together")
+	}
 	if *tlsClientCA != "" && *tlsCert == "" {
 		return nil, errors.New("-tls-client-ca needs -tls-cert and -tls-key")
 	}
@@ -193,10 +231,29 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	if *tlsClientOCSPTimeout < 0 {
 		return nil, fmt.Errorf("-tls-client-ocsp-timeout must not be negative, got %s", *tlsClientOCSPTimeout)
 	}
+	if *importNATS {
+		// An imported session expires as a disconnected one does, so the default of an hour
+		// would discard it before a device that sleeps longer came back.
+		if !*persistSess || *maxSessionExp == 0 {
+			return nil, errors.New("-import-nats-mqtt needs -persistent-sessions and -max-session-expiry: " +
+				"nats-server keeps a session for ever, so say how long natsmqtt5 should (the brokers you serve with need the same)")
+		}
+		if *noRetained || *noOffline {
+			return nil, errors.New("-import-nats-mqtt needs retained messages and the offline queue")
+		}
+	}
+	if *tlsCert == "" && (*tlsMinVersion != "" || *tlsCipherSuites != "" || *tlsInsecureSuites || *tlsCurveList != "") {
+		return nil, errors.New("-tls-min-version, -tls-cipher-suites, -tls-allow-insecure-cipher-suites and -tls-curves need -tls-cert and -tls-key")
+	}
+	policy, err := parseTLSPolicy(*tlsMinVersion, *tlsCipherSuites, *tlsInsecureSuites, *tlsCurveList)
+	if err != nil {
+		return nil, err
+	}
 	live := &liveFiles{
 		certPath: *tlsCert, keyPath: *tlsKey, clientCAPath: *tlsClientCA,
 		crlPaths: splitList(*tlsClientCRL), passwordPath: *authPasswords,
 		allowStaleCRL: *tlsClientCRLStale == "allow",
+		policy:        policy,
 	}
 	if *tlsClientOCSP {
 		live.ocsp = &revocation.OCSP{SoftFail: *tlsClientOCSPSoftFail, Timeout: *tlsClientOCSPTimeout}
@@ -226,12 +283,63 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 		live.authn.ClientIDs = authRules
 	}
 
+	if err := checkAdmin(*adminListen, *adminToken, *adminCert, *adminKey, *adminClientCA, *tlsClientCA); err != nil {
+		return nil, err
+	}
+	var kubeSource *kubeclients.Source
+	if *kubeOn {
+		conf, err := kube.InCluster(kube.Config{Server: *kubeServer, TokenFile: *kubeToken, CAFile: *kubeCA}, getenv)
+		if err != nil {
+			return nil, fmt.Errorf("-clients-kubernetes: %w", err)
+		}
+		namespace := *kubeNamespace
+		if namespace == "" {
+			if namespace, err = kube.PodNamespace(); err != nil {
+				return nil, fmt.Errorf("-clients-kubernetes: set -kube-namespace outside a Pod: %w", err)
+			}
+		}
+		client, err := kube.New(conf)
+		if err != nil {
+			return nil, fmt.Errorf("-clients-kubernetes: %w", err)
+		}
+		kubeSource = &kubeclients.Source{Client: client, Namespace: namespace}
+	} else if *kubeNamespace != "" || *kubeServer != "" || *kubeToken != "" || *kubeCA != "" {
+		return nil, errors.New("the -kube flags need -clients-kubernetes")
+	}
+	var dynamic *dynamicClients
+	if *adminListen != "" || kubeSource != nil {
+		static := clients.Static{Passwords: live.authn}
+		if authRules != nil {
+			static.Rules, static.ClientIDGrants = authRules, authRules.ClientIDGrants
+		}
+		dynamic = &dynamicClients{
+			registry:    clients.NewRegistry(static, *allowUndefined),
+			kubernetes:  kubeSource,
+			adminListen: *adminListen, tokenFile: *adminToken, mqttClientCA: *tlsClientCA,
+			bucket: *streamPrefix + "_CLIENTS", storage: storageType, replicas: *replicas,
+		}
+		if *adminCert != "" {
+			dynamic.adminTLS = &liveFiles{certPath: *adminCert, keyPath: *adminKey, clientCAPath: *adminClientCA}
+			if err := dynamic.adminTLS.load(); err != nil {
+				return nil, fmt.Errorf("the admin listener: %w", err)
+			}
+		}
+	} else if *allowUndefined {
+		return nil, errors.New("-auth-allow-undefined-certificates needs -admin-listen or -clients-kubernetes")
+	}
+
 	var natsOpts []nats.Option
 	if *creds != "" {
 		natsOpts = append(natsOpts, nats.UserCredentials(*creds))
 	}
 	if *natsUser != "" {
 		natsOpts = append(natsOpts, nats.UserInfo(*natsUser, *natsPass))
+	}
+	if *natsTLSCert != "" {
+		natsOpts = append(natsOpts, nats.ClientCert(*natsTLSCert, *natsTLSKey))
+	}
+	if *natsTLSCA != "" {
+		natsOpts = append(natsOpts, nats.RootCAs(*natsTLSCA))
 	}
 
 	// A flag given on the command line or in the environment, true or false, pins the option; one
@@ -245,8 +353,18 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 		return &v
 	}
 
+	// -subject-prefix "" on the command line means no prefix. In the environment an empty
+	// value counts as unset (see applyEnv), so NATSMQTT5_NO_SUBJECT_PREFIX=true says it there.
+	if *noSubjectPrefix && given["subject-prefix"] && *subjectPrefix != "" {
+		return nil, fmt.Errorf("-no-subject-prefix and -subject-prefix %q contradict each other", *subjectPrefix)
+	}
+	bare := *noSubjectPrefix || (given["subject-prefix"] && *subjectPrefix == "")
+
 	cfg := &config{
 		broker: broker.Options{
+			NoSubjectPrefix:           bare,
+			AllowDollarTopics:         splitList(*allowDollar),
+			SubjectPrefixDefaulted:    !bare && !given["subject-prefix"],
 			NATSURL:                   *natsURL,
 			NATSOptions:               natsOpts,
 			Listen:                    *listen,
@@ -303,6 +421,10 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 		healthListen: *healthListen,
 		tls:          tlsConfig,
 		authRules:    authRules,
+		importNATS:   *importNATS,
+	}
+	if cfg.importNATS {
+		cfg.broker.Listen = "127.0.0.1:0" // the broker binds one; the import serves nobody
 	}
 	// Set only when there is one: a nil *Authenticator stored in the interface field is not a nil
 	// interface, and the broker would call it.
@@ -316,6 +438,14 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	}
 	if authRules != nil {
 		cfg.broker.Authorizer = authRules
+	}
+	if dynamic != nil {
+		// The registry answers for the files as well as the definitions.
+		cfg.dynamic = dynamic
+		cfg.broker.Authenticator, cfg.broker.Authorizer = dynamic.registry, dynamic.registry
+		if dynamic.adminTLS != nil {
+			cfg.reloaders = append(cfg.reloaders, dynamic.reloadAdminTLS)
+		}
 	}
 	return cfg, nil
 }

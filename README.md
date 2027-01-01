@@ -13,7 +13,7 @@ at the NATS cluster you already run instead of deploying a second message bus.
 
 [issue3369]: https://github.com/nats-io/nats-server/issues/3369
 
-> **Built against:** MQTT 5.0 (OASIS, 2019-03-07). The latest release, v1.5.0, is built with `nats.go`
+> **Built against:** MQTT 5.0 (OASIS, 2019-03-07). The latest release, v1.7.0, is built with `nats.go`
 > v1.56.0 and tested against `nats-server` v2.15.3; [UPSTREAM.md](UPSTREAM.md) has what `main` tracks.
 > Since v1.3.0 natsmqtt5 is only a program; code that imports its Go packages stays on v1.2.2.
 > Since v0.9.1 this
@@ -28,6 +28,9 @@ at the NATS cluster you already run instead of deploying a second message bus.
 
 [g54]: https://pkg.go.dev/vuln/GO-2026-6354
 [g55]: https://pkg.go.dev/vuln/GO-2026-6355
+
+Already using `nats-server`'s MQTT? [Migrate from nats-server](https://natsmqtt5.taumatix.dev/migrate/)
+keeps your clients' addresses, sessions and retained messages.
 
 ```
 MQTT 5, 3.1.1, 3.1 ──TCP/TLS/WS──▶ natsmqtt5 ──▶ your existing NATS server
@@ -72,11 +75,11 @@ As a container, against a NATS server you already run:
 ```sh
 docker run --rm -p 1883:1883 \
   -e NATSMQTT5_NATS=nats://your-nats-server:4222 \
-  ghcr.io/taumatix/natsmqtt5:v1.5.0
+  ghcr.io/taumatix/natsmqtt5:v1.7.0
 ```
 
 Images are published for `linux/amd64` and `linux/arm64` on every release, as
-`:v1.5.0`, `:1.5.0`, `:1.5` and `:latest`. They are built from
+`:v1.7.0`, `:1.7.0`, `:1.7` and `:latest`. They are built from
 [distroless/static][distroless], so there is no shell and no package manager in
 them, and the broker runs as a non-root user.
 
@@ -84,7 +87,7 @@ If you have no NATS server yet, [compose.yaml](compose.yaml) starts one with
 JetStream enabled and the broker in front of it:
 
 ```sh
-curl -O https://raw.githubusercontent.com/taumatix/natsmqtt5/v1.5.0/compose.yaml
+curl -O https://raw.githubusercontent.com/taumatix/natsmqtt5/v1.7.0/compose.yaml
 docker compose up -d
 mosquitto_pub -V 5 -h localhost -p 1883 -t sensors/7/temp -m 21.5
 ```
@@ -92,14 +95,14 @@ mosquitto_pub -V 5 -h localhost -p 1883 -t sensors/7/temp -m 21.5
 Every flag has an environment variable twin: upper-case, `-` becomes `_`,
 behind a `NATSMQTT5_` prefix, so `-subject-prefix` is
 `NATSMQTT5_SUBJECT_PREFIX`. An explicit flag beats the environment. Run
-`docker run --rm ghcr.io/taumatix/natsmqtt5:v1.5.0 -h` for the full list.
+`docker run --rm ghcr.io/taumatix/natsmqtt5:v1.7.0 -h` for the full list. `ghcr.io/taumatix/natsmqtt5:main` is built from the tip of `main` on every merge, for trying a change before its release.
 
 [distroless]: https://github.com/GoogleContainerTools/distroless
 
 As a binary:
 
 ```sh
-go install github.com/taumatix/natsmqtt5/cmd/natsmqtt5@v1.5.0
+go install github.com/taumatix/natsmqtt5/cmd/natsmqtt5@v1.7.0
 natsmqtt5 -nats nats://localhost:4222 -listen :1883
 ```
 
@@ -195,6 +198,37 @@ on the broker's NATS user apply to the broker as a whole, not to individual MQTT
 leaves every authenticated client free to publish and subscribe anywhere; `-auth-rules-file` below narrows
 that. Tracked in [ROADMAP.md](ROADMAP.md).
 
+### Old clients that cannot be updated
+
+The listeners take TLS 1.2 or later with Go's default cipher suites. Four flags change that, on `-listen`
+and `-ws-listen` together:
+
+| Flag | Value |
+|---|---|
+| `-tls-min-version` | `1.0`, `1.1`, `1.2` (default) or `1.3` |
+| `-tls-cipher-suites` | Comma-separated [Go suite names](https://pkg.go.dev/crypto/tls#pkg-constants) for TLS 1.0 to 1.2. It replaces the default list; the word `default` in it stands for that list. TLS 1.3 suites cannot be chosen and stay on |
+| `-tls-allow-insecure-cipher-suites` | Needed to name a suite Go lists as insecure: RSA key exchange (`TLS_RSA_*`), 3DES, RC4, CBC-SHA256 |
+| `-tls-curves` | `CurveP256`, `CurveP384`, `CurveP521`, `X25519`, `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024` |
+
+For a device that only speaks TLS 1.0 with RSA key exchange:
+
+```sh
+natsmqtt5 -tls-cert server.pem -tls-key server.key \
+  -tls-min-version 1.0 -tls-allow-insecure-cipher-suites \
+  -tls-cipher-suites default,TLS_RSA_WITH_AES_128_CBC_SHA
+```
+
+- A weak suite or version is open to every client that connects to these listeners. A client that also offers a
+  current suite is given the current one.
+- `TLS_RSA_*` and `TLS_ECDHE_RSA_*` suites need an RSA certificate in `-tls-cert`; `TLS_ECDHE_ECDSA_*` need an
+  ECDSA one.
+- A TLS 1.2 client that offers only SHA-1 signatures, or sends no list of them, fails with `ECDHE` suites
+  even when the suite is listed. Start the broker with `GODEBUG=tlssha1=1` in its environment to accept it.
+- There is no SSLv3, finite-field DHE, CCM or PSK. A client that needs one of those needs a TLS terminator in
+  front of the broker.
+- Coming from nats-server's `mqtt { tls { ... } }`: `cipher_suites`, `allow_insecure_cipher_suites`,
+  `curve_preferences` and `min_version` are these four flags, with the same suite and curve names.
+
 ### Authorizing clients
 
 `-auth-rules-file rules` says which topics each identity may publish to and subscribe to, and which Client
@@ -272,6 +306,111 @@ identity ha-home
 
 SIGHUP re-reads the rules file ([Reloading without a restart](#reloading-without-a-restart)). Identifier rules apply to the next CONNECT; a client that is connected keeps its identifier. A user added to the password file by a reload is refused any identifier another identity's rules grant, even before the rules file is re-checked.
 
+### Managing clients while the broker runs
+
+`-admin-listen` serves an HTTP API that creates, changes and deletes clients without a restart or a signal. Definitions are stored in the JetStream bucket `MQTT5_CLIENTS`, so every broker on the NATS server applies a change, and they survive restarts.
+
+```sh
+openssl rand -hex 24 > admin-token
+natsmqtt5 -nats nats://localhost:4222 -admin-listen 127.0.0.1:8090 -admin-token-file admin-token
+```
+
+**Turning the API on turns authentication on.** Until you define a client, only the users of `-auth-password-file` can connect.
+
+```sh
+auth="Authorization: Bearer $(cat admin-token)"
+
+# A password client, limited to its own topics.
+curl -H "$auth" -X PUT localhost:8090/v1/clients/sensor-1 -d '{
+  "password": {"value": "change-me"},
+  "publish": ["site/%u/#"],
+  "subscribe": ["commands/%u/+"]
+}'
+
+# Anonymous clients: none connect unless this definition exists.
+curl -H "$auth" -X PUT localhost:8090/v1/clients/guest -d '{
+  "anonymous": true,
+  "clientIds": {"any": true},
+  "subscribe": ["public/#"]
+}'
+
+# A certificate client: a -tls-client-ca certificate with this Common Name.
+curl -H "$auth" -X PUT localhost:8090/v1/clients/device-7 -d '{"certificate": {}, "publish": ["d/%u/#"]}'
+
+curl -H "$auth" localhost:8090/v1/clients
+curl -H "$auth" -X DELETE localhost:8090/v1/clients/sensor-1
+```
+
+| Field | Meaning |
+|---|---|
+| `password` | `value` (hashed by the broker) or `hash` (bcrypt, cost 14 at most). `{}` on an update keeps the stored one. Never returned. |
+| `certificate` | `{}`. The certificate's Common Name, else first DNS name, must be the client's name. |
+| `anonymous` | Clients that send neither. One definition at most. |
+| `disabled` | Refuse the client and keep its sessions. |
+| `clientIds` | `prefixes`, `exact`, or `any`. By default the name, or the name, `-` and a suffix. |
+| `publish`, `subscribe` | Topic filters, as in the rules file above. Anything not listed is denied. |
+
+What a change does to connected clients:
+
+- A new password, a changed `clientIds`, or `disabled` closes the connection with `0x87` and discards its Will. The session is kept.
+- `DELETE` does the same and discards the session and its queued messages.
+- A change of `publish` or `subscribe` removes the subscriptions it no longer grants and leaves the connection open.
+
+`GET` returns an `ETag`; send it back in `If-Match` to refuse an overwrite of somebody else's change, or `If-None-Match: *` to create only.
+
+- The API needs `-admin-token-file` (re-read at each request) or `-admin-client-ca`. Without `-admin-tls-cert` it listens on loopback only. `-admin-client-ca` must not share a CA with `-tls-client-ca`.
+- The password file and rules file keep working. Their users are not in the API, and a definition cannot take their names or Client Identifiers.
+- With the API or [Kubernetes resources](#clients-as-kubernetes-resources) on, a `-tls-client-ca` certificate connects only if a definition names it. `-auth-allow-undefined-certificates` accepts the others as before, including one whose definition was deleted: block a certificate with `disabled` or a CRL.
+- A session belongs to the definition that made it. A client deleted and created again, or moved from the password file to the API, starts a new session.
+- A client with `clientIds.any` can only resume a session it created.
+- `-auth-any-client-id` applies to password-file and undefined-certificate clients, which can then use a defined client's identifiers.
+- Anyone who can publish to `$KV.MQTT5_CLIENTS.>` in NATS can define clients. Allow it to the brokers' user only.
+- With `-storage memory`, definitions are lost when the NATS server restarts.
+
+### Clients as Kubernetes resources
+
+With `-clients-kubernetes` the broker watches `MQTTClient` resources in its namespace and applies each change as it arrives. It needs no JetStream for them, and `-admin-listen` is not required.
+
+```sh
+base=https://raw.githubusercontent.com/taumatix/natsmqtt5/main/deploy/kubernetes
+kubectl apply -f $base/crd.yaml
+kubectl apply -n mqtt -f $base/rbac.yaml
+kubectl apply -n mqtt -f $base/rbac-secrets.yaml   # only for secretRef and hashSecretRef
+```
+
+Run the broker's Pod with `serviceAccountName: natsmqtt5` and `NATSMQTT5_CLIENTS_KUBERNETES=true`. The `main` image has the flag; no release does yet.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sensor-1
+  labels:
+    natsmqtt5.taumatix.dev/client-credential: "true"   # the broker reads no Secret without it
+stringData:
+  password: change-me
+---
+apiVersion: natsmqtt5.taumatix.dev/v1alpha1
+kind: MQTTClient
+metadata:
+  name: sensor-1
+spec:
+  password:
+    secretRef: {name: sensor-1, key: password}
+  publish: ["site/%u/#"]
+  subscribe: ["commands/%u/+"]
+```
+
+- `spec` has the fields of the HTTP API above. `username` overrides `metadata.name` as the identity.
+- `password` is one of `secretRef` (the password), `hashSecretRef` (a bcrypt hash in a Secret) or `hash` (a bcrypt hash in the resource, which needs no access to Secrets).
+- The same rules apply as for the API: turning this on turns authentication on, and a certificate needs a definition.
+- `kubectl get mqttclients` shows whether each is in force, and `.status.conditions` says why not.
+- A missing Secret or an invalid resource turns its client away and keeps its session. Deleting the resource discards the session.
+- Kubernetes resources win over the API on a name or Client Identifier, and the password file wins over both. The API lists resources and refuses to change them.
+- While the API server cannot be reached, the last definitions stay in force. A broker that starts without it does not start.
+- `rbac-secrets.yaml` lets the broker read every Secret in the namespace, since Kubernetes cannot limit `list` by label. Give it a namespace of its own, or use `hash`.
+- Outside a cluster, set `-kube-api-server`, `-kube-token-file`, `-kube-ca-file` and `-kube-namespace`.
+
 ## MQTT over WebSocket
 
 Browsers and many hosted deployments can reach MQTT only through WebSocket. `-ws-listen :8083`
@@ -295,6 +434,12 @@ A CONNECT with protocol name `MQTT` and level 4 (3.1.1), or `MQIsdp` and level 3
 level is refused with return code 1. Before v1.5.0 every such CONNECT was answered with CONNACK `0x84`;
 `-mqtt3=false` brings that back ([MIGRATION.md](MIGRATION.md)). A WebSocket client may offer the
 subprotocol `mqtt` or, for 3.1, `mqttv3.1`.
+
+Passwords and client certificates apply to all three versions on the same port. A v3 client sends its User
+Name and Password in CONNECT and presents its certificate in the TLS handshake, as a v5 client does, and the
+refusals come back as the v3 return codes: 4 for a wrong password, 5 for no credentials, 2 for a Client
+Identifier that belongs to another principal. `cmd/natsmqtt5/mqtt3_auth_test.go` runs 3.1, 3.1.1 and 5, and
+Paho for Go over TCP and WebSocket, through the same cases.
 
 What a v3 connection gets, because the protocol has no field for the rest:
 
@@ -339,6 +484,17 @@ While NATS is down the broker still accepts MQTT connections, so a TCP check on 
 `-health-listen :8084` (`NATSMQTT5_HEALTH_LISTEN`) serves `GET /healthz` instead: 200 while the broker
 is connected to NATS, 503 while it is not. The listener is plain HTTP and answers anyone who can reach
 it. The broker logs a warning when the NATS connection drops and an info line when it comes back.
+
+The same listener serves `GET /metrics` in the Prometheus text format, with one gauge:
+
+```
+natsmqtt5_connected_clients{protocol="3.1"} 0
+natsmqtt5_connected_clients{protocol="3.1.1"} 2
+natsmqtt5_connected_clients{protocol="5.0"} 14
+```
+
+A client is counted from its CONNACK until its connection closes, so a persistent session with no connection is not
+counted. Use it to see whether 3.1 devices still connect before you turn `-mqtt3` off.
 
 ## Offline queue
 
@@ -550,7 +706,16 @@ live subject without an `Mqtt5-Qos` header of 1 or 2.
 
 The `mqtt` subject prefix is configurable with `-subject-prefix` (`NATSMQTT5_SUBJECT_PREFIX`); brokers that
 should share traffic must agree on it, and brokers that must not share traffic
-must differ.
+must differ. `-subject-prefix ""` (or `-no-subject-prefix`, `NATSMQTT5_NO_SUBJECT_PREFIX=true`) uses no prefix:
+topic `a/b` is the subject `a.b`, as in nats-server's own MQTT support, and topics starting with `$`, `_INBOX` or
+`_NATSMQTT5` are refused. nats-server's MQTT support carries `$app/x` as the subject `$app.x`; to let your own `$` levels
+through, name them with `-allow-dollar-topics '$app,$data'` (`NATSMQTT5_ALLOW_DOLLAR_TOPICS`). They then skip
+`-restrict-dollar-topics` and still stay out of `#` and `+` subscriptions. `$JS`, `$KV`, `$SYS`, `$MQTT`, `$retained`,
+`$queue`, `$ingest` and the other levels NATS or the broker use cannot be listed. `$share/g/sensors/#` needs nothing:
+only the filter inside it is checked.
+
+> **The default prefix becomes empty in v1.10.** Until then `mqtt` stays the default, and the broker logs a
+> warning at every start that uses it. Set `-subject-prefix mqtt` to keep it. See [MIGRATION.md](MIGRATION.md).
 
 A NATS message with no `Mqtt5-*` headers is delivered as a QoS 0 message with
 no properties, which is what makes plain `nats pub` reach MQTT subscribers.

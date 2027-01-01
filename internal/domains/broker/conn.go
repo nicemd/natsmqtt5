@@ -45,6 +45,8 @@ type conn struct {
 	protoVersion atomic.Uint32
 
 	sess *session
+	// revocation is the Authenticator's handle to withdraw this connection's credential, or nil.
+	revocation *auth.Revocation
 	// resumeVerdicts holds what authoriseResume already asked the Authorizer, so
 	// mayResume does not ask a second time during one handshake.
 	resumeVerdicts map[resumeKey]bool
@@ -259,9 +261,15 @@ func (c *conn) serve(ctx context.Context) {
 	}
 	c.logger = c.logger.With("client_id", c.sess.clientID)
 	c.logger.Info("mqtt client connected", "protocol", c.version().String())
+	v := c.version()
+	c.broker.connected[versionSlot(v)].Add(1)
+	defer c.broker.connected[versionSlot(v)].Add(-1)
 
 	c.loopStarted.Store(true)
 	go c.deliverLoop()
+	if c.revocation != nil {
+		go c.watchRevocation()
+	}
 	if c.broker.opts.ReconnectCatchUp {
 		go c.holeLoop()
 	}
@@ -418,7 +426,12 @@ func (c *conn) finish(cause error) {
 	if c.sess == nil {
 		return
 	}
-	if errors.Is(cause, errNormalDisconnect) {
+	revoked, endSession := c.revocation.Revoked()
+	if endSession {
+		c.sess.setExpiry(0)
+	}
+	// A Will was authorised by the credential that has just been withdrawn, so it is dropped.
+	if revoked || errors.Is(cause, errNormalDisconnect) {
 		// A DISCONNECT with reason 0x00 deletes the Will Message
 		// [MQTT-3.1.2-8].
 		_, _, lease := c.sess.takeWill(c)

@@ -74,6 +74,24 @@ identity ha-home
 
 `kill -HUP` re-reads the rules file along with the TLS files and the password file. A subscription or Will the new rules no longer grant is removed from connected sessions without closing the connection. A file that does not parse changes nothing. Identifier rules apply to the next CONNECT; a client that is connected keeps its identifier.
 
+## Managing clients while the broker runs
+
+Not in v1.7.0; it is on `main` and in `ghcr.io/taumatix/natsmqtt5:main`.
+
+`-admin-listen` serves an HTTP API that creates, changes and deletes password, certificate and anonymous clients, each with its own Client Identifiers and topic filters. Definitions are kept in JetStream, so every broker on the NATS server applies a change without a restart. Turning it on turns authentication on.
+
+```sh
+openssl rand -hex 24 > admin-token
+natsmqtt5 -nats nats://localhost:4222 -admin-listen 127.0.0.1:8090 -admin-token-file admin-token
+
+curl -H "Authorization: Bearer $(cat admin-token)" -X PUT localhost:8090/v1/clients/sensor-1 \
+  -d '{"password": {"value": "change-me"}, "publish": ["site/%u/#"]}'
+```
+
+The [README](https://github.com/taumatix/natsmqtt5#managing-clients-while-the-broker-runs) lists the fields, what each change does to connected clients, and what to protect in NATS.
+
+On Kubernetes, `-clients-kubernetes` takes the same definitions from `MQTTClient` resources and the Secrets they name. The [README](https://github.com/taumatix/natsmqtt5#clients-as-kubernetes-resources) has the CRD, the permissions and an example.
+
 ## TLS
 
 ```sh
@@ -82,7 +100,24 @@ natsmqtt5 -nats nats://localhost:4222 \
   -tls-cert server.pem -tls-key server.key
 ```
 
-Clients then connect with `mqtts://` on 8883 and `wss://` on 8084. TLS 1.2 is the minimum. One certificate serves both listeners, and a listener cannot be left in plain text while the other uses TLS. Send the process SIGHUP to rotate the certificate without a restart ([Reloading](#reloading-the-files); new in v1.5.0).
+Clients then connect with `mqtts://` on 8883 and `wss://` on 8084. TLS 1.2 is the minimum unless you lower it. One certificate serves both listeners, and a listener cannot be left in plain text while the other uses TLS. Send the process SIGHUP to rotate the certificate without a restart ([Reloading](#reloading-the-files); new in v1.5.0).
+
+## Old clients that cannot be updated
+
+New in v1.7.0. A device that only speaks TLS 1.0 or 1.1, RSA key exchange or 3DES fails the handshake by default. `-tls-min-version`, `-tls-cipher-suites`, `-tls-allow-insecure-cipher-suites` and `-tls-curves` change what both listeners accept. For TLS 1.0 with RSA key exchange:
+
+```sh
+natsmqtt5 -tls-cert server.pem -tls-key server.key \
+  -tls-min-version 1.0 -tls-allow-insecure-cipher-suites \
+  -tls-cipher-suites default,TLS_RSA_WITH_AES_128_CBC_SHA
+```
+
+- `-tls-cipher-suites` replaces the default list; the word `default` in it stands for that list. It takes [Go's names](https://pkg.go.dev/crypto/tls#pkg-constants). TLS 1.3 suites cannot be chosen and stay on.
+- A weak setting is open to every client on these listeners. A client that also offers a current suite is given the current one.
+- `TLS_RSA_*` and `TLS_ECDHE_RSA_*` suites need an RSA certificate; `TLS_ECDHE_ECDSA_*` need an ECDSA one.
+- A TLS 1.2 client that offers only SHA-1 signatures, or no list of them, fails with `ECDHE` suites. Set `GODEBUG=tlssha1=1` in the broker's environment to accept it.
+- SSLv3, finite-field DHE, CCM and PSK are not available. Put a TLS terminator in front for a client that needs one.
+- nats-server's `cipher_suites`, `allow_insecure_cipher_suites`, `curve_preferences` and `min_version` map to these flags, with the same suite and curve names.
 
 ## Reloading the files
 
@@ -98,6 +133,8 @@ New in v1.5.0. Both checks run in the handshake of a client that presents a cert
 ## NATS login and permissions
 
 Use `-creds` for a credentials file, or `-nats-user` and `-nats-password`.
+
+For a NATS server that asks for a client certificate (`verify` or `verify_and_map`), use `-nats-tls-cert` and `-nats-tls-key`; `-nats-tls-ca` names the CA of the server's certificate when the system does not trust it. The files are read again each time the broker connects to NATS, so a renewed certificate needs no restart and no SIGHUP. These three flags are new in v1.6.0.
 
 This user definition for `nats-server` was tested with v1.3.0, with the default prefixes, persistent sessions, retained messages, a shared subscription and a Will, and caused no permission violation:
 
@@ -117,6 +154,7 @@ authorization {
 ```
 
 - If you change `-subject-prefix`, replace `mqtt` in the list.
+- With no prefix, allow the topics your clients use in place of `mqtt.>`. The liveness subject is `_NATSMQTT5.broker.>`, already covered by `_NATSMQTT5.>`.
 - Brokers check that each other are alive on `mqtt$broker.>`. With `-queue-plain-publishes=false` they use a subject under `mqtt.>` instead.
 - `$JS.API.>` and `$KV.>` are wider than the broker's own streams. If the account holds other JetStream data, put the broker in its own account or narrow these to the names in [JetStream storage](/operate/#jetstream-storage).
 
