@@ -306,6 +306,111 @@ identity ha-home
 
 SIGHUP re-reads the rules file ([Reloading without a restart](#reloading-without-a-restart)). Identifier rules apply to the next CONNECT; a client that is connected keeps its identifier. A user added to the password file by a reload is refused any identifier another identity's rules grant, even before the rules file is re-checked.
 
+### Managing clients while the broker runs
+
+`-admin-listen` serves an HTTP API that creates, changes and deletes clients without a restart or a signal. Definitions are stored in the JetStream bucket `MQTT5_CLIENTS`, so every broker on the NATS server applies a change, and they survive restarts.
+
+```sh
+openssl rand -hex 24 > admin-token
+natsmqtt5 -nats nats://localhost:4222 -admin-listen 127.0.0.1:8090 -admin-token-file admin-token
+```
+
+**Turning the API on turns authentication on.** Until you define a client, only the users of `-auth-password-file` can connect.
+
+```sh
+auth="Authorization: Bearer $(cat admin-token)"
+
+# A password client, limited to its own topics.
+curl -H "$auth" -X PUT localhost:8090/v1/clients/sensor-1 -d '{
+  "password": {"value": "change-me"},
+  "publish": ["site/%u/#"],
+  "subscribe": ["commands/%u/+"]
+}'
+
+# Anonymous clients: none connect unless this definition exists.
+curl -H "$auth" -X PUT localhost:8090/v1/clients/guest -d '{
+  "anonymous": true,
+  "clientIds": {"any": true},
+  "subscribe": ["public/#"]
+}'
+
+# A certificate client: a -tls-client-ca certificate with this Common Name.
+curl -H "$auth" -X PUT localhost:8090/v1/clients/device-7 -d '{"certificate": {}, "publish": ["d/%u/#"]}'
+
+curl -H "$auth" localhost:8090/v1/clients
+curl -H "$auth" -X DELETE localhost:8090/v1/clients/sensor-1
+```
+
+| Field | Meaning |
+|---|---|
+| `password` | `value` (hashed by the broker) or `hash` (bcrypt, cost 14 at most). `{}` on an update keeps the stored one. Never returned. |
+| `certificate` | `{}`. The certificate's Common Name, else first DNS name, must be the client's name. |
+| `anonymous` | Clients that send neither. One definition at most. |
+| `disabled` | Refuse the client and keep its sessions. |
+| `clientIds` | `prefixes`, `exact`, or `any`. By default the name, or the name, `-` and a suffix. |
+| `publish`, `subscribe` | Topic filters, as in the rules file above. Anything not listed is denied. |
+
+What a change does to connected clients:
+
+- A new password, a changed `clientIds`, or `disabled` closes the connection with `0x87` and discards its Will. The session is kept.
+- `DELETE` does the same and discards the session and its queued messages.
+- A change of `publish` or `subscribe` removes the subscriptions it no longer grants and leaves the connection open.
+
+`GET` returns an `ETag`; send it back in `If-Match` to refuse an overwrite of somebody else's change, or `If-None-Match: *` to create only.
+
+- The API needs `-admin-token-file` (re-read at each request) or `-admin-client-ca`. Without `-admin-tls-cert` it listens on loopback only. `-admin-client-ca` must not share a CA with `-tls-client-ca`.
+- The password file and rules file keep working. Their users are not in the API, and a definition cannot take their names or Client Identifiers.
+- With the API or [Kubernetes resources](#clients-as-kubernetes-resources) on, a `-tls-client-ca` certificate connects only if a definition names it. `-auth-allow-undefined-certificates` accepts the others as before, including one whose definition was deleted: block a certificate with `disabled` or a CRL.
+- A session belongs to the definition that made it. A client deleted and created again, or moved from the password file to the API, starts a new session.
+- A client with `clientIds.any` can only resume a session it created.
+- `-auth-any-client-id` applies to password-file and undefined-certificate clients, which can then use a defined client's identifiers.
+- Anyone who can publish to `$KV.MQTT5_CLIENTS.>` in NATS can define clients. Allow it to the brokers' user only.
+- With `-storage memory`, definitions are lost when the NATS server restarts.
+
+### Clients as Kubernetes resources
+
+With `-clients-kubernetes` the broker watches `MQTTClient` resources in its namespace and applies each change as it arrives. It needs no JetStream for them, and `-admin-listen` is not required.
+
+```sh
+base=https://raw.githubusercontent.com/taumatix/natsmqtt5/main/deploy/kubernetes
+kubectl apply -f $base/crd.yaml
+kubectl apply -n mqtt -f $base/rbac.yaml
+kubectl apply -n mqtt -f $base/rbac-secrets.yaml   # only for secretRef and hashSecretRef
+```
+
+Run the broker's Pod with `serviceAccountName: natsmqtt5` and `NATSMQTT5_CLIENTS_KUBERNETES=true`. The `main` image has the flag; no release does yet.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sensor-1
+  labels:
+    natsmqtt5.taumatix.dev/client-credential: "true"   # the broker reads no Secret without it
+stringData:
+  password: change-me
+---
+apiVersion: natsmqtt5.taumatix.dev/v1alpha1
+kind: MQTTClient
+metadata:
+  name: sensor-1
+spec:
+  password:
+    secretRef: {name: sensor-1, key: password}
+  publish: ["site/%u/#"]
+  subscribe: ["commands/%u/+"]
+```
+
+- `spec` has the fields of the HTTP API above. `username` overrides `metadata.name` as the identity.
+- `password` is one of `secretRef` (the password), `hashSecretRef` (a bcrypt hash in a Secret) or `hash` (a bcrypt hash in the resource, which needs no access to Secrets).
+- The same rules apply as for the API: turning this on turns authentication on, and a certificate needs a definition.
+- `kubectl get mqttclients` shows whether each is in force, and `.status.conditions` says why not.
+- A missing Secret or an invalid resource turns its client away and keeps its session. Deleting the resource discards the session.
+- Kubernetes resources win over the API on a name or Client Identifier, and the password file wins over both. The API lists resources and refuses to change them.
+- While the API server cannot be reached, the last definitions stay in force. A broker that starts without it does not start.
+- `rbac-secrets.yaml` lets the broker read every Secret in the namespace, since Kubernetes cannot limit `list` by label. Give it a namespace of its own, or use `hash`.
+- Outside a cluster, set `-kube-api-server`, `-kube-token-file`, `-kube-ca-file` and `-kube-namespace`.
+
 ## MQTT over WebSocket
 
 Browsers and many hosted deployments can reach MQTT only through WebSocket. `-ws-listen :8083`

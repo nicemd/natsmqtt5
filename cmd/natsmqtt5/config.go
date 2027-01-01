@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/taumatix/natsmqtt5/internal/domains/auth/clients"
 	"github.com/taumatix/natsmqtt5/internal/domains/auth/credentials"
 	"github.com/taumatix/natsmqtt5/internal/domains/auth/revocation"
 	"github.com/taumatix/natsmqtt5/internal/domains/auth/rules"
 	"github.com/taumatix/natsmqtt5/internal/domains/broker"
+	"github.com/taumatix/natsmqtt5/internal/domains/kube"
+	"github.com/taumatix/natsmqtt5/internal/domains/kubeclients"
 	"io"
 	"log/slog"
 	"strings"
@@ -40,6 +43,8 @@ type config struct {
 	live *liveFiles
 	// authRules is the parsed -auth-rules-file, nil without one; see reloadAuthRules.
 	authRules *rules.Rules
+	// dynamic is the client definitions that change at run time, nil without a source of them.
+	dynamic *dynamicClients
 	// importNATS makes the command copy nats-server's MQTT state and exit.
 	importNATS bool
 }
@@ -112,6 +117,21 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 		logLevel        = fs.String("log-level", "info", "debug, info, warn or error")
 		showVersion     = fs.Bool("version", false, "print the version and exit")
 	)
+
+	// The admin API for client definitions.
+	adminListen := fs.String("admin-listen", "", "address to serve the client definition API on (for example :8443); it turns authentication on: only the files' users and defined clients can connect. Definitions are kept in JetStream; empty serves none")
+	adminToken := fs.String("admin-token-file", "", "path to a file holding the API's bearer token (16 characters or more); read at each request")
+	adminCert := fs.String("admin-tls-cert", "", "path to a PEM certificate chain for the admin API; required unless -admin-listen is a loopback address; re-read on SIGHUP")
+	adminKey := fs.String("admin-tls-key", "", "path to the PEM private key for -admin-tls-cert")
+	adminClientCA := fs.String("admin-client-ca", "", "path to PEM CA certificates; an API caller presenting a certificate one of them signed needs no token. Not the -tls-client-ca; re-read on SIGHUP")
+	allowUndefined := fs.Bool("auth-allow-undefined-certificates", false, "with -admin-listen or -clients-kubernetes, still accept a -tls-client-ca certificate that no client definition names; by default only a defined certificate client connects")
+
+	// Client definitions from Kubernetes.
+	kubeOn := fs.Bool("clients-kubernetes", false, "watch MQTTClient resources and apply them as client definitions; it turns authentication on, as -admin-listen does (see deploy/kubernetes)")
+	kubeNamespace := fs.String("kube-namespace", "", "namespace of the MQTTClient resources and their Secrets; the Pod's own by default")
+	kubeServer := fs.String("kube-api-server", "", "URL of the Kubernetes API server, to run outside a cluster; the Pod's by default")
+	kubeToken := fs.String("kube-token-file", "", "path to the token for -kube-api-server, read at each request; the Pod's service account token by default")
+	kubeCA := fs.String("kube-ca-file", "", "path to the PEM CA of -kube-api-server; the Pod's by default")
 
 	importNATS := fs.Bool("import-nats-mqtt", false, "copy the retained messages, persistent sessions and unacknowledged messages that nats-server's own MQTT support stored, then exit without serving; run it once, with that listener off and no natsmqtt5 broker running yet (needs -persistent-sessions and -max-session-expiry; see https://natsmqtt5.taumatix.dev/migrate/)")
 
@@ -262,6 +282,51 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 		live.authn.ClientIDs = authRules
 	}
 
+	if err := checkAdmin(*adminListen, *adminToken, *adminCert, *adminKey, *adminClientCA, *tlsClientCA); err != nil {
+		return nil, err
+	}
+	var kubeSource *kubeclients.Source
+	if *kubeOn {
+		conf, err := kube.InCluster(kube.Config{Server: *kubeServer, TokenFile: *kubeToken, CAFile: *kubeCA}, getenv)
+		if err != nil {
+			return nil, fmt.Errorf("-clients-kubernetes: %w", err)
+		}
+		namespace := *kubeNamespace
+		if namespace == "" {
+			if namespace, err = kube.PodNamespace(); err != nil {
+				return nil, fmt.Errorf("-clients-kubernetes: set -kube-namespace outside a Pod: %w", err)
+			}
+		}
+		client, err := kube.New(conf)
+		if err != nil {
+			return nil, fmt.Errorf("-clients-kubernetes: %w", err)
+		}
+		kubeSource = &kubeclients.Source{Client: client, Namespace: namespace}
+	} else if *kubeNamespace != "" || *kubeServer != "" || *kubeToken != "" || *kubeCA != "" {
+		return nil, errors.New("the -kube flags need -clients-kubernetes")
+	}
+	var dynamic *dynamicClients
+	if *adminListen != "" || kubeSource != nil {
+		static := clients.Static{Passwords: live.authn}
+		if authRules != nil {
+			static.Rules, static.ClientIDGrants = authRules, authRules.ClientIDGrants
+		}
+		dynamic = &dynamicClients{
+			registry:    clients.NewRegistry(static, *allowUndefined),
+			kubernetes:  kubeSource,
+			adminListen: *adminListen, tokenFile: *adminToken, mqttClientCA: *tlsClientCA,
+			bucket: *streamPrefix + "_CLIENTS", storage: storageType, replicas: *replicas,
+		}
+		if *adminCert != "" {
+			dynamic.adminTLS = &liveFiles{certPath: *adminCert, keyPath: *adminKey, clientCAPath: *adminClientCA}
+			if err := dynamic.adminTLS.load(); err != nil {
+				return nil, fmt.Errorf("the admin listener: %w", err)
+			}
+		}
+	} else if *allowUndefined {
+		return nil, errors.New("-auth-allow-undefined-certificates needs -admin-listen or -clients-kubernetes")
+	}
+
 	var natsOpts []nats.Option
 	if *creds != "" {
 		natsOpts = append(natsOpts, nats.UserCredentials(*creds))
@@ -371,6 +436,14 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	}
 	if authRules != nil {
 		cfg.broker.Authorizer = authRules
+	}
+	if dynamic != nil {
+		// The registry answers for the files as well as the definitions.
+		cfg.dynamic = dynamic
+		cfg.broker.Authenticator, cfg.broker.Authorizer = dynamic.registry, dynamic.registry
+		if dynamic.adminTLS != nil {
+			cfg.reloaders = append(cfg.reloaders, dynamic.reloadAdminTLS)
+		}
 	}
 	return cfg, nil
 }

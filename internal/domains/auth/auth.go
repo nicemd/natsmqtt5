@@ -38,6 +38,16 @@ type AuthResult struct {
 	// session and is returned to the client as the Assigned Client Identifier
 	// [MQTT-3.1.3-7].
 	AssignClientID string
+	// OwnSessionsOnly refuses the CONNECT when the Client Identifier has a
+	// session of another identity. Set it when the Authenticator cannot tell
+	// from the identifier alone whose it is.
+	OwnSessionsOnly bool
+	// Instance, when set, names this incarnation of the identity. A session
+	// left under the Client Identifier by another instance, or by another
+	// identity where OwnSessionsOnly is not set, is discarded, not resumed.
+	Instance string
+	// Revocation, when set, lets the Authenticator end this connection later.
+	Revocation *Revocation
 }
 
 // Authenticator decides whether a CONNECT is accepted.

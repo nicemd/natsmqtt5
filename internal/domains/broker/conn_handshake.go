@@ -190,6 +190,7 @@ func (c *conn) negotiate(ctx context.Context, cp *packet.Connect) error {
 	}
 
 	identity, username := "", cp.Username
+	ownSessionsOnly, instance := false, ""
 	var finalAuthData []byte
 	if props.AuthenticationMethod != "" {
 		step, err := c.enhancedAuth(ctx, cp, props)
@@ -228,6 +229,7 @@ func (c *conn) negotiate(ctx context.Context, cp *packet.Connect) error {
 		}
 		if res != nil {
 			identity = res.Identity
+			c.revocation, ownSessionsOnly, instance = res.Revocation, res.OwnSessionsOnly, res.Instance
 			if res.AssignClientID != "" {
 				clientID = res.AssignClientID
 				assigned = clientID
@@ -238,6 +240,15 @@ func (c *conn) negotiate(ctx context.Context, cp *packet.Connect) error {
 	if err := c.checkClientID(clientID); err != nil {
 		return err
 	}
+	// A session this client may not inherit is ended as a Clean Start would.
+	cleanStart := cp.CleanStart
+	if ownSessionsOnly || instance != "" {
+		discard, err := c.checkSessionOwner(ctx, clientID, identity, instance, ownSessionsOnly)
+		if err != nil {
+			return err
+		}
+		cleanStart = cleanStart || discard
+	}
 	// Before the takeover, so a refused CONNECT cannot displace the live
 	// connection on the same Client Identifier.
 	if err := c.authoriseWill(ctx, cp.Will, clientID, identity, username); err != nil {
@@ -246,13 +257,13 @@ func (c *conn) negotiate(ctx context.Context, cp *packet.Connect) error {
 
 	// Likewise: a policy service that cannot answer must not cost the session
 	// its filters, nor displace the connection that holds it.
-	if err := c.authoriseResume(ctx, clientID, identity, username, cp.CleanStart); err != nil {
+	if err := c.authoriseResume(ctx, clientID, identity, username, cleanStart); err != nil {
 		return err
 	}
 
 	// Displace any connection already using this Client Identifier
 	// [MQTT-3.1.4-3], and decide whether we may resume its session.
-	sess, resumed := c.broker.takeOverSession(clientID, cp.CleanStart)
+	sess, resumed := c.broker.takeOverSession(clientID, cleanStart)
 
 	// With persistence on, the durable record decides ownership, and it may
 	// hold a session this broker has no memory of.
@@ -270,7 +281,7 @@ func (c *conn) negotiate(ctx context.Context, cp *packet.Connect) error {
 			err     error
 		)
 		expiry := c.sessionExpiry(props)
-		rec, rev, present, err = c.broker.store.ClaimFor(ctx, clientID, identity, username, cp.CleanStart, &expiry)
+		rec, rev, present, err = c.broker.store.ClaimFor(ctx, clientID, identity, username, instance, cleanStart, &expiry)
 		if err != nil {
 			c.refuse(packet.ImplementationSpecificError, "the session store is unavailable")
 			return fmt.Errorf("claiming the session for %q: %w", clientID, err)
@@ -310,6 +321,7 @@ func (c *conn) negotiate(ctx context.Context, cp *packet.Connect) error {
 	}
 
 	sess.setPrincipal(identity, username)
+	sess.setInstance(instance)
 	sess.setExpiry(c.sessionExpiry(props))
 
 	// A client that connects again is live: the Will of the connection it
