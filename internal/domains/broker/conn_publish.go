@@ -614,10 +614,10 @@ func keepWithBudget(ctx context.Context, budget time.Duration, keep func(context
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for delay := 100 * time.Millisecond; ; delay = min(delay*2, time.Second) {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		attempt, stop := context.WithTimeout(ctx, queue.KeepTimeout)
 		err := keep(attempt)
 		stop()
@@ -626,8 +626,10 @@ func keepWithBudget(ctx context.Context, budget time.Duration, keep func(context
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
 		case <-time.After(delay):
+		}
+		if cause := ctx.Err(); cause != nil {
+			return fmt.Errorf("%w (last queue write: %w)", cause, err)
 		}
 	}
 }

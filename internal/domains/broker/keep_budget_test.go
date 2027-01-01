@@ -39,6 +39,9 @@ func TestKeepWithBudget(t *testing.T) {
 			if calls != tc.attempts || !errors.Is(err, tc.want) {
 				t.Fatalf("got %d attempts, %v", calls, err)
 			}
+			if tc.want == context.DeadlineExceeded && !errors.Is(err, tc.first) {
+				t.Fatalf("lost the queue error %v when the budget expired: %v", tc.first, err)
+			}
 		})
 	}
 	ctx, cancel := context.WithCancel(t.Context())
